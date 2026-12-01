@@ -59,6 +59,7 @@ model = scvi.model.SCVI(adata=None, registry=datamodule.registry)
 model.train(max_epochs=1, batch_size=1024, datamodule=datamodule.inference_dataloader())
 ...
 ```
+
 LamindDB may not be as efficient or flexible as TileDB for handling complex multidimensional data
 
 2. [CZI](https://chanzuckerberg.com/) based [tiledb](https://tiledb.com/) custom dataloader is based on {class}`scvi.dataloaders.TileDBDataModule` and can run large multidimensional datasets that are stored in TileDB’s format.

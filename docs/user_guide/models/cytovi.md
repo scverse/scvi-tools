@@ -171,6 +171,7 @@ A CytoVI model can be pre-trained on reference data and updated with query data 
 >>> model_query.is_trained = True
 >>> adata_query.obs['imputed_label'] = model_query.impute_categories_from_reference(adata_reference, cat_key = 'cell_type')
 ```
+
 See the {doc}`/user_guide/background/transfer_learning` guide for more information.
 
 ### Label-free differential abundance
