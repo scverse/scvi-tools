@@ -338,6 +338,7 @@ class RNASeqMixin:
             self._get_transform_batch_gen_kwargs(batch)
 
         exprs = _OutputBuffer(_get_n_obs_from_dataloader(scdl))
+        averaged_on_device = False
         zs = []
         qz_store = DistributionConcatenator()
         px_store = DistributionConcatenator()
@@ -372,12 +373,17 @@ class RNASeqMixin:
                 zs.append(inference_outputs["z"].cpu())
             if n_transform_batch > 1:
                 exprs_sum = exprs_sum / n_transform_batch
-            if mean_over_samples:
+            if mean_over_samples and exprs_sum.ndim == 3:
+                # (n_samples, batch_size, n_genes) -> (batch_size, n_genes)
                 exprs_sum = exprs_sum.mean(0)
+                averaged_on_device = True
             exprs.add(exprs_sum.cpu().numpy())
 
         cell_axis = 1 if n_samples > 1 else 0
         exprs = exprs.get()
+        if mean_over_samples and not averaged_on_device:
+            # the module returned no samples dimension, keep the previous behavior
+            exprs = exprs.mean(0)
 
         if n_samples_overall is not None:
             if presampled_rows is not None:

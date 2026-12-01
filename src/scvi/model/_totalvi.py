@@ -527,6 +527,7 @@ class TOTALVI(
         n_obs = _get_n_obs_from_dataloader(post)
         scale_list_gene = _OutputBuffer(n_obs)
         scale_list_pro = _OutputBuffer(n_obs)
+        averaged_on_device = False
         # average over posterior samples on the device instead of keeping every sample on the host
         mean_over_samples = n_samples > 1 and return_mean is True
         # decode all batches from the same posterior sample; full forward pass for minified data
@@ -576,15 +577,17 @@ class TOTALVI(
                 py_scale = protein_val if py_scale is None else py_scale + protein_val
             px_scale = px_scale / len(transform_batch)
             py_scale = py_scale / len(transform_batch)
-            if mean_over_samples:
+            if mean_over_samples and px_scale.ndim == 3 and py_scale.ndim == 3:
+                # (n_samples, batch_size, n_features) -> (batch_size, n_features)
                 px_scale = px_scale.mean(0)
                 py_scale = py_scale.mean(0)
+                averaged_on_device = True
             scale_list_gene.add(px_scale.cpu().numpy())
             scale_list_pro.add(py_scale.cpu().numpy())
 
         scale_list_gene = scale_list_gene.get()
         scale_list_pro = scale_list_pro.get()
-        if n_samples > 1 and not mean_over_samples:
+        if n_samples > 1 and not averaged_on_device:
             # (samples, cells, features) -> (cells, features, samples)
             scale_list_gene = np.transpose(scale_list_gene, (1, 2, 0))
             scale_list_pro = np.transpose(scale_list_pro, (1, 2, 0))

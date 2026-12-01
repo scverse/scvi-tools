@@ -28,6 +28,22 @@ logger = logging.getLogger(__name__)
 _MAX_MC_SAMPLES_PER_PASS_CUDA = 25
 
 
+def _supports_multi_sample_marginal_ll(module) -> bool:
+    """Whether ``module.marginal_ll`` is known to support ``n_mc_samples_per_pass > 1``.
+
+    Only the :class:`~scvi.module.VAE` implementation is known to: subclasses that override
+    parts of the computation (e.g., the generative model or the loss) may not handle a samples
+    dimension, and keep the default of one sample per pass.
+    """
+    from scvi.module import VAE
+
+    cls = type(module)
+    return isinstance(module, VAE) and all(
+        getattr(cls, name, None) is getattr(VAE, name)
+        for name in ("marginal_ll", "forward", "inference", "generative", "loss")
+    )
+
+
 def _get_minibatch_size(tensors) -> int | None:
     """Number of observations in a minibatch of tensors, ``None`` if it cannot be determined."""
     if not isinstance(tensors, dict):
@@ -167,8 +183,6 @@ class VAEMixin:
         -----
         This is not the negative log-likelihood, so higher is better.
         """
-        from inspect import signature
-
         from numpy import average, mean
 
         if not hasattr(self.module, "marginal_ll"):
@@ -197,8 +211,8 @@ class VAEMixin:
 
         if (
             "n_mc_samples_per_pass" not in kwargs
-            and "n_mc_samples_per_pass" in signature(self.module.marginal_ll).parameters
             and getattr(self.device, "type", None) == "cuda"
+            and _supports_multi_sample_marginal_ll(self.module)
         ):
             # A single Monte Carlo sample per forward pass is the fastest option on CPU, but is
             # much slower than batching the samples on a GPU. Only divisors of ``n_mc_samples``

@@ -299,6 +299,10 @@ def scrna_raw_counts_properties(
         adata.obs[key] = scaling_factor.ravel()
     else:
         scaling_factor = adata.obs[key].to_numpy().ravel().reshape(-1, 1)
+    # dtype of the normalized means when the normalized data is computed explicitly
+    norm_dtype = np.result_type(data.dtype, scaling_factor.dtype)
+    if not np.issubdtype(norm_dtype, np.floating):
+        norm_dtype = np.float64
     scaling_factor = np.asarray(scaling_factor, dtype=np.float64).ravel()
 
     # Column means of a sub-population are weighted column sums of the full matrix, with weights
@@ -322,8 +326,8 @@ def scrna_raw_counts_properties(
         "raw_mean2": sums[1].astype(mean_dtype),
         "non_zeros_proportion1": nonz[0],
         "non_zeros_proportion2": nonz[1],
-        "raw_normalized_mean1": sums[2],
-        "raw_normalized_mean2": sums[3],
+        "raw_normalized_mean1": sums[2].astype(norm_dtype),
+        "raw_normalized_mean2": sums[3].astype(norm_dtype),
     }
     return properties
 
@@ -668,6 +672,17 @@ def _get_feature_mask(all_features, feature_list) -> np.ndarray:
     return np.asarray(pd.Index(all_features).isin(list(feature_list)), dtype=bool)
 
 
+def _uses_generic_forward(module) -> bool:
+    """Whether ``module.forward`` is the generic inference -> generative pass.
+
+    Modules that override ``forward`` (e.g., to pass extra inputs to the generative model) must
+    keep using their own ``forward``.
+    """
+    from scvi.module.base import BaseModuleClass
+
+    return getattr(type(module), "forward", None) is BaseModuleClass.forward
+
+
 def _iter_transform_batch_outputs(
     module,
     tensors: dict,
@@ -678,17 +693,17 @@ def _iter_transform_batch_outputs(
 ):
     """Yield ``(inference_outputs, generative_outputs)`` for every batch in ``transform_batch``.
 
-    If ``encode_once`` is ``True`` and more than one batch is requested, the encoder is run a
-    single time and only the decoder is re-run for every batch, i.e., all batches share the same
-    posterior sample of the latent variables. Otherwise, a full forward pass is performed for
-    every batch.
+    If ``encode_once`` is ``True``, more than one batch is requested and the module uses the
+    generic forward pass, the encoder is run a single time and only the decoder is re-run for
+    every batch, i.e., all batches share the same posterior sample of the latent variables.
+    Otherwise, a full forward pass is performed for every batch.
     """
     if generative_kwargs_fn is None:
 
         def generative_kwargs_fn(batch):
             return {"transform_batch": batch}
 
-    if encode_once and len(transform_batch) > 1:
+    if encode_once and len(transform_batch) > 1 and _uses_generic_forward(module):
         from scvi.module.base._decorators import _move_data_to_device
 
         tensors = _move_data_to_device(tensors, module.device)

@@ -699,6 +699,7 @@ class MULTIVI(
         # minibatches into a preallocated array (cells are on axis -2 if samples are kept)
         mean_over_samples = n_samples > 1 and bool(return_mean)
         exprs = _OutputBuffer(_get_n_obs_from_dataloader(scdl))
+        averaged_on_device = False
         for tensors in scdl:
             exprs_sum = None
             for batch in track(transform_batch, disable=silent):
@@ -716,11 +717,16 @@ class MULTIVI(
                 exprs_sum = output if exprs_sum is None else exprs_sum + output
             if len(transform_batch) > 1:
                 exprs_sum = exprs_sum / len(transform_batch)
-            if mean_over_samples:
+            if mean_over_samples and exprs_sum.ndim == 3:
+                # (n_samples, batch_size, n_genes) -> (batch_size, n_genes)
                 exprs_sum = exprs_sum.mean(0)
+                averaged_on_device = True
             exprs.add(exprs_sum.cpu().numpy())
 
         exprs = exprs.get()
+        if mean_over_samples and not averaged_on_device:
+            # the decoder output has no samples dimension, keep the previous behavior
+            exprs = exprs.mean(0)
 
         if return_numpy:
             return exprs
