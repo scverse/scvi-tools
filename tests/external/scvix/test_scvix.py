@@ -244,3 +244,83 @@ def test_scvix_minified():
 
     for k in keys:
         assert_approx_equal(params_latent[k], params_orig[k])
+
+
+def test_scvix_classification_loss_ignores_unlabeled():
+    """Unlabeled cells must not enter the classification loss (regression test)."""
+    adata = synthetic_iid(batch_size=100)
+    adata.obs["labels"] = adata.obs["labels"].astype(str)
+    unlabeled = np.zeros(adata.n_obs, dtype=bool)
+    unlabeled[::3] = True
+    adata.obs.loc[unlabeled, "labels"] = "unknown"
+    SCVIX.setup_anndata(
+        adata,
+        batch_key="batch",
+        assay_key="batch",
+        labels_key="labels",
+        unlabeled_category="unknown",
+    )
+    model = SCVIX(adata)
+    model.train(max_epochs=1)  # trains with unlabeled cells
+    module = model.module
+
+    def loss_on(indices):
+        loader = model._make_data_loader(adata=adata, indices=indices, batch_size=len(indices))
+        tensors = next(iter(loader))
+        inference_outputs, generative_outputs = module.forward(tensors, compute_loss=False)
+        inference_outputs["z"].retain_grad()
+        out = module.loss(tensors, inference_outputs, generative_outputs, classification_ratio=1.0)
+        return tensors, inference_outputs["z"], out
+
+    # mixed minibatch: the term is the cross-entropy over labeled cells only
+    tensors, z, out = loss_on(np.arange(60))
+    y = tensors["labels"].ravel().long()
+    labeled = y != module.n_labels - 1
+    np.testing.assert_array_equal(labeled.numpy(), ~unlabeled[:60])
+    expected = torch.nn.functional.cross_entropy(out.logits[labeled], y[labeled])
+    torch.testing.assert_close(out.classification_loss, expected)
+    # and unlabeled cells get no gradient from it
+    out.classification_loss.backward()
+    assert torch.all(z.grad[~labeled] == 0)
+    assert z.grad[labeled].abs().sum() > 0
+
+    # minibatch without labeled cells: no classification term, finite loss
+    _, _, out = loss_on(np.where(unlabeled)[0][:30])
+    assert out.classification_loss == 0
+    assert torch.isfinite(out.loss)
+
+
+def test_scvix_mog_celltype_prior_ignores_unlabeled():
+    """With prior='mog_celltype', unlabeled cells must not get a prior component of their own."""
+    adata = synthetic_iid(batch_size=100)
+    adata.obs["labels"] = adata.obs["labels"].astype(str)
+    adata.obs.loc[adata.obs_names[::3], "labels"] = "unknown"
+    SCVIX.setup_anndata(
+        adata,
+        batch_key="batch",
+        assay_key="batch",
+        labels_key="labels",
+        unlabeled_category="unknown",
+    )
+    model = SCVIX(adata, prior="mog_celltype")
+    model.train(max_epochs=1)  # trains with unlabeled cells
+    module, prior = model.module, model.module.prior
+
+    # one component per labeled category (the unlabeled category is the last label code)
+    n_components = module.n_labels - 1
+    assert prior.prior_means.shape[0] == n_components
+
+    y = torch.arange(module.n_labels).unsqueeze(-1)  # every label code, (B, 1) as in the loss
+    z = torch.zeros(len(y), prior.prior_means.shape[1])
+    mixture = prior.get_prior(z, y=y).mixture_distribution
+    weights = torch.log_softmax(prior.prior_logits, -1)
+    # labeled cells: logits biased by +10 towards their own component
+    expected = weights.expand(n_components, -1) + 10 * torch.eye(n_components)
+    torch.testing.assert_close(mixture.logits[:-1], torch.log_softmax(expected, -1))
+    # unlabeled cells: the plain mixture, no bias
+    torch.testing.assert_close(mixture.logits[-1], weights)
+
+    # the loss stays finite on a minibatch with labeled and unlabeled cells
+    loader = model._make_data_loader(adata=adata, indices=np.arange(60), batch_size=60)
+    _, _, out = module.forward(next(iter(loader)))
+    assert torch.isfinite(out.loss)
