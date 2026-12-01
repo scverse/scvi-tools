@@ -258,13 +258,11 @@ def _check_nonnegative_integers(
         if isinstance(data, da.Array):
             data = data[:100, :100].compute()
 
-    if isinstance(data, np.ndarray):
-        data = data
-    elif sp_sparse.issparse(data):
+    if sp_sparse.issparse(data):
         data = data.data
     elif isinstance(data, pd.DataFrame):
         data = data.to_numpy()
-    else:
+    elif not isinstance(data, np.ndarray):
         raise TypeError("data type not understood")
 
     ret = True

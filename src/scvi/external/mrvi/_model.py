@@ -232,7 +232,6 @@ class MRVI(
             self.n_obs_per_sample = self.registry["field_registries"][
                 f"{REGISTRY_KEYS.SAMPLE_KEY}"
             ]["n_obs_per_sample"]["n_obs_per_sample"]
-        self.backend = "torch"
 
         self.module = self._module_cls(
             n_input=self.summary_stats.n_vars,
@@ -1082,7 +1081,6 @@ class MRVI(
 
             inference_inputs = self.module._get_inference_input(tensor)
             inference_inputs["use_mean"] = use_mean
-            # inference_inputs["sample_index"] = tensor["ind_x"]
             outputs = self.module.inference(**inference_inputs)
 
             qu_locs.append(outputs["qu"].loc)
@@ -1544,7 +1542,6 @@ class MRVI(
             iter_ndarray=True,
         )
         n_sample = self.summary_stats.n_sample
-        # vars_in = {"params": self.module.params, **self.module.state}
 
         sample_mask = (
             np.isin(self.sample_order, sample_subset)

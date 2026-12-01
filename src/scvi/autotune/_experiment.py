@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import logging
 from os.path import join
 from pathlib import Path
@@ -62,14 +61,6 @@ def _write_mudata_compat(mdata: MuData, path: str) -> None:
         mdata.write_h5mu(path)
     finally:
         _mudata_io.write_elem = _orig
-
-
-# Get all Pytorch Lightning Callback hooks based on whatever PTL version is being used.
-_allowed_hooks = {
-    name
-    for name, fn in inspect.getmembers(Callback, predicate=inspect.isfunction)
-    if name.startswith("on_")
-}
 
 
 if is_package_installed("ray") and is_package_installed("scib_metrics"):

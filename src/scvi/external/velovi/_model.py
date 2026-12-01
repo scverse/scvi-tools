@@ -435,7 +435,6 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
                 ind_prob = pi[..., 0]
                 steady_prob = pi[..., 1]
                 rep_prob = pi[..., 2]
-                # rep_steady_prob = pi[..., 3]
                 switch_time = F.softplus(self.module.switch_time_unconstr)
 
                 ind_time = generative_outputs["px_rho"] * switch_time

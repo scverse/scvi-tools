@@ -554,7 +554,6 @@ class VAEMixin:
                 index=np.arange(us.shape[0]),
                 columns=unique_samples,
             )
-            self._da_log_probs = log_probs_df
             return log_probs_df
 
         adata = self._validate_anndata(adata)

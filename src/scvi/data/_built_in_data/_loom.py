@@ -61,9 +61,6 @@ def _load_frontalcortex_dropseq(save_path: str = "data/") -> AnnData:
             progressbar=True,
         )
     )
-    # reorder labels such that layers of the cortex are in order
-    # order_labels = [5, 6, 3, 2, 4, 0, 1, 8, 7, 9, 10, 11, 12, 13]
-    # self.reorder_cell_types(self.cell_types[order_labels])
     return adata
 
 

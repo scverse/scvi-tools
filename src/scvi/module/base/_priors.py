@@ -45,7 +45,6 @@ class Prior(torch.nn.Module, abc.ABC):
         -------
         KL divergence.
         """
-        pass
 
 
 class GaussianPrior(Prior):

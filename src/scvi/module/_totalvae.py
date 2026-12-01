@@ -833,7 +833,6 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         for i in range(n_mc_samples):
             # Distribution parameters and sampled variables
             inference_outputs, generative_outputs, losses = self.forward(tensors)
-            # outputs = self.module.inference(x, y, batch_index, labels)
             qz = inference_outputs[MODULE_KEYS.QZ_KEY]
             ql = inference_outputs[MODULE_KEYS.QL_KEY]
             z = inference_outputs[MODULE_KEYS.Z_KEY]

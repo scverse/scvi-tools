@@ -270,37 +270,6 @@ def log_mixture_nb(
     return log_mixture_nb_res
 
 
-def _convert_mean_disp_to_counts_logits(
-    mu: torch.Tensor,
-    theta: torch.Tensor,
-    eps: float = 1e-6,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    r"""NB parameterizations conversion.
-
-    Parameters
-    ----------
-    mu
-        mean of the NB distribution.
-    theta
-        inverse overdispersion.
-    eps
-        constant used for numerical log stability. (Default value = 1e-6)
-
-    Returns
-    -------
-    type
-        the number of failures until the experiment is stopped
-        and the success probability.
-    """
-    if not (mu is None) == (theta is None):
-        raise ValueError(
-            "If using the mu/theta NB parameterization, both parameters must be specified"
-        )
-    logits = (mu + eps).log() - (theta + eps).log()
-    total_count = theta
-    return total_count, logits
-
-
 def _convert_counts_logits_to_mean_disp(
     total_count: torch.Tensor, logits: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:

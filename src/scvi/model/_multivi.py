@@ -1045,7 +1045,6 @@ class MULTIVI(
             if n_samples > 1:
                 py_mixing = torch.stack(n_samples * [py_mixing])
             for b in track(transform_batch, disable=silent):
-                # generative_kwargs = dict(transform_batch=b)
                 generative_kwargs = {"use_z_mean": use_z_mean, "transform_batch": b}
                 inference_kwargs = {"n_samples": n_samples}
                 _, generative_outputs = self.module.forward(
