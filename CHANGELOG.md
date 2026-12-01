@@ -50,6 +50,26 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   `fastcluster`, which is only part of the `optional` extra, was installed. The linkage now falls
   back to {func}`scipy.cluster.hierarchy.linkage`, which gives the same clustering up to the order
   of tied merges; `fastcluster` is still used when it is installed. {pr}`4124`.
+- {meth}`scvi.hub.HubModel.read_mudata` now reads the `.h5mu` file with
+  {func}`mudata.read_h5mu`; it used {func}`anndata.read_h5ad` and failed.
+- {meth}`scvi.model.MULTIVI.setup_anndata`, deprecated since 1.4, raises a `NotImplementedError`
+  pointing to {meth}`scvi.model.MULTIVI.setup_mudata` instead of warning and registering nothing.
+
+#### Deprecated
+
+- `scvi.module.base.Prior`, `GaussianPrior`, `MogPrior` and `VampPrior` are not used by any model
+  and emit a `DeprecationWarning` on instantiation; they will be removed in 1.6.
+- The `log_fn` argument of `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb`, the
+  `pseudocount` argument of `scvi.external.cytovi._utils.clip_lfc_factory`, and the
+  `**importance_weighting_kwargs` of {meth}`scvi.external.METHYLVI.get_normalized_methylation` and
+  `get_specific_normalized_methylation` never had an effect. Passing them now emits a
+  `FutureWarning`; they will be removed in 1.6.
+
+#### Removed
+
+- `TOTALVAE.get_sample_dispersion`, which could not run, and unused private helpers, constants
+  (`METRIC_KEYS.TRAINING_KEY`, `VALIDATION_KEY`, `AUROC_KEY`, `TRUE_LABELS_KEY`, `LOGITS_KEY`) and
+  test artifacts.
 
 ### 1.5.2 (2026-10-28)
 
