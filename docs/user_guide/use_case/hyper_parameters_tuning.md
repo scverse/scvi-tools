@@ -52,6 +52,7 @@ experiment = run_autotune(
     searcher="hyperopt",
 )
 ```
+
 For a more end to end example, see our scvi autotune tutorial (link above).
 
 ## MLFLOW
