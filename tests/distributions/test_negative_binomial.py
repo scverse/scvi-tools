@@ -471,3 +471,27 @@ def test_zinb_and_mixture_validate_the_sample_only_when_asked(validate_args, mon
             with _warnings.catch_warnings():
                 _warnings.simplefilter("error")
                 dist.log_prob(-x)
+
+
+@pytest.mark.parametrize("fn", ["zinb", "nb", "mixture"])
+def test_log_fn_has_no_effect_and_warns(fn):
+    import warnings
+
+    from scvi.distributions._negative_binomial import log_zinb_positive
+
+    torch.manual_seed(0)
+    x = torch.randint(0, 10, (4, 3)).float()
+    mu = torch.rand(4, 3) + 0.5
+    theta = torch.rand(4, 3) + 0.5
+    pi = torch.randn(4, 3)
+    calls = {
+        "zinb": lambda **kw: log_zinb_positive(x, mu, theta, pi, **kw),
+        "nb": lambda **kw: log_nb_positive(x, mu, theta, **kw),
+        "mixture": lambda **kw: log_mixture_nb(x, mu, mu + 1, theta, theta, pi, **kw),
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        expected = calls[fn]()
+    with pytest.warns(FutureWarning, match="`log_fn` has no effect"):
+        result = calls[fn](log_fn=torch.log2)
+    torch.testing.assert_close(result, expected)

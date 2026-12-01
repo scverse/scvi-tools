@@ -36,6 +36,16 @@ from ._utils import scmc_raw_counts_properties
 logger = logging.getLogger(__name__)
 
 
+def _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs: dict) -> None:
+    if importance_weighting_kwargs:
+        warnings.warn(
+            "`importance_weighting_kwargs` have no effect and will no longer be accepted from "
+            f"scvi-tools 1.6. Ignored: {sorted(importance_weighting_kwargs)}.",
+            FutureWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
+
+
 class BSSeqMixin:
     """General purpose methods for BS-seq analysis."""
 
@@ -84,6 +94,9 @@ class BSSeqMixin:
             If not `None`, returns normalized methylation levels for the specified
             methylation context. Otherwise, a dictionary with contexts as keys and normalized
             methylation levels as values is returned.
+        importance_weighting_kwargs
+            Has no effect. Passing any emits a ``FutureWarning``; they will no longer be accepted
+            from scvi-tools 1.6.
 
         Returns
         -------
@@ -99,6 +112,7 @@ class BSSeqMixin:
         corresponding to individual methylation contexts with values determined as
         described above.
         """
+        _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs)
         mdata = self._validate_anndata(mdata)
 
         if context is not None and context not in self.contexts:
@@ -229,8 +243,8 @@ class BSSeqMixin:
             DataFrame includes region names as columns. If either `n_samples=1` or
             `return_mean=True`, defaults to `False`. Otherwise, it defaults to `True`.
         importance_weighting_kwargs
-            Keyword arguments passed into
-            :meth:`~scvi.model.base.RNASeqMixin.get_importance_weights`.
+            Has no effect. Passing any emits a ``FutureWarning``; they will no longer be accepted
+            from scvi-tools 1.6.
 
         Returns
         -------
@@ -242,18 +256,18 @@ class BSSeqMixin:
         Otherwise, the method expects `n_samples_overall` to be provided and returns a 2d tensor
         of shape (n_samples_overall, n_regions).
         """
+        _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs)
+        # ``transform_batch`` and ``weights`` are accepted for the differential methylation
+        # interface but are not used by ``get_normalized_methylation``.
         exprs = self.get_normalized_methylation(
             mdata=mdata,
             indices=indices,
-            transform_batch=transform_batch,
             region_list=region_list,
             n_samples=n_samples,
             n_samples_overall=n_samples_overall,
-            weights=weights,
             batch_size=batch_size,
             return_mean=return_mean,
             return_numpy=return_numpy,
-            **importance_weighting_kwargs,
         )
         return exprs[context]
 

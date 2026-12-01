@@ -93,6 +93,15 @@ def _log_nb_rates(
     return log_theta_rate, log_mu_rate
 
 
+def _warn_log_fn_ignored(log_fn: Callable) -> None:
+    if log_fn is not torch.log:
+        warnings.warn(
+            "`log_fn` has no effect and will be removed in scvi-tools 1.6.",
+            FutureWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
+
+
 def log_zinb_positive(
     x: torch.Tensor,
     mu: torch.Tensor,
@@ -117,7 +126,8 @@ def log_zinb_positive(
     eps
         numerical stability constant
     log_fn
-        log function
+        Has no effect. Passing a value other than :func:`torch.log` emits a ``FutureWarning``;
+        the parameter will be removed in scvi-tools 1.6.
     lgamma_fn
         log gamma function
 
@@ -125,6 +135,7 @@ def log_zinb_positive(
     -----
     We parametrize the bernoulli using the logits, hence the softplus functions appearing.
     """
+    _warn_log_fn_ignored(log_fn)
     lgamma = lgamma_fn
     # theta is the dispersion rate. If .ndimension() == 1, it is shared for all cells (regardless
     # of batch or labels)
@@ -176,10 +187,12 @@ def log_nb_positive(
     eps
         numerical stability constant
     log_fn
-        log function
+        Has no effect. Passing a value other than :func:`torch.log` emits a ``FutureWarning``;
+        the parameter will be removed in scvi-tools 1.6.
     lgamma_fn
         log gamma function
     """
+    _warn_log_fn_ignored(log_fn)
     lgamma = lgamma_fn
     theta = _collapse_expanded(theta, x, mu)
     log_theta_rate, log_mu_rate = _log_nb_rates(mu, theta, eps)
@@ -231,15 +244,16 @@ def log_mixture_nb(
     eps
         Numerical stability constant
     log_fn
-        log function
+        Has no effect. Passing a value other than :func:`torch.log` emits a ``FutureWarning``;
+        the parameter will be removed in scvi-tools 1.6.
     lgamma_fn
         log gamma function
     """
-    log = log_fn
+    _warn_log_fn_ignored(log_fn)
     lgamma = lgamma_fn
     if theta_2 is not None:
-        log_nb_1 = log_nb_positive(x, mu_1, theta_1, eps=eps, log_fn=log, lgamma_fn=lgamma)
-        log_nb_2 = log_nb_positive(x, mu_2, theta_2, eps=eps, log_fn=log, lgamma_fn=lgamma)
+        log_nb_1 = log_nb_positive(x, mu_1, theta_1, eps=eps, lgamma_fn=lgamma)
+        log_nb_2 = log_nb_positive(x, mu_2, theta_2, eps=eps, lgamma_fn=lgamma)
         logsumexp = torch.logsumexp(torch.stack((log_nb_1, log_nb_2 - pi_logits)), dim=0)
     # this is intended to reduce repeated computations
     else:
