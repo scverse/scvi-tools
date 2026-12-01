@@ -15,10 +15,10 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
-from ._utils import _needs_cpu_detour
+from ._utils import ParamReprMixin, _needs_cpu_detour
 
 
-class ZeroInflatedGamma(Gamma):
+class ZeroInflatedGamma(ParamReprMixin, Gamma):
     r"""Zero-inflated Gamma distribution.
 
     A mixture distribution of a point mass at zero and a Gamma distribution.
@@ -187,15 +187,3 @@ class ZeroInflatedGamma(Gamma):
         res = mul_case_zero + mul_case_non_zero
 
         return res
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"

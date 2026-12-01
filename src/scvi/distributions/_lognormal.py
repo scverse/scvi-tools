@@ -15,9 +15,10 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
+from ._utils import ParamReprMixin
 
 
-class Log1pNormal(Distribution):
+class Log1pNormal(ParamReprMixin, Distribution):
     r"""Log1p-Normal distribution.
 
     Distribution where log(X + 1) follows a Normal distribution.
@@ -131,20 +132,8 @@ class Log1pNormal(Distribution):
         else:
             raise ValueError(f"normalized key {key} not recognized")
 
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
 
-
-class ZeroInflatedLogNormal(LogNormal):
+class ZeroInflatedLogNormal(ParamReprMixin, LogNormal):
     r"""Zero-inflated log-normal distribution.
 
     A mixture distribution of a point mass at zero and a log-normal distribution.
@@ -302,15 +291,3 @@ class ZeroInflatedLogNormal(LogNormal):
             return self.normal_mu
         else:
             raise ValueError(f"normalized key {key} not recognized")
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"

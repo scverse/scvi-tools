@@ -1361,23 +1361,7 @@ class SemiSupervisedAdversarialTrainingPlan(SemiSupervisedTrainingPlan):
         self.scale_adversarial_loss = scale_adversarial_loss
         self.automatic_optimization = False
 
-    def loss_adversarial_classifier(self, z, batch_index, predict_true_class=True):
-        """Loss for adversarial classifier."""
-        n_classes = self.n_output_classifier
-        cls_logits = torch.nn.LogSoftmax(dim=1)(self.adversarial_classifier(z))
-
-        if predict_true_class:
-            cls_target = torch.nn.functional.one_hot(batch_index.squeeze(-1), n_classes)
-        else:
-            one_hot_batch = torch.nn.functional.one_hot(batch_index.squeeze(-1), n_classes)
-            # place zeroes where the true label is
-            cls_target = (~one_hot_batch.bool()).float()
-            cls_target = cls_target / (n_classes - 1)
-
-        l_soft = cls_logits * cls_target
-        loss = -l_soft.sum(dim=1).mean()
-
-        return loss
+    loss_adversarial_classifier = AdversarialTrainingPlan.loss_adversarial_classifier
 
     def training_step(self, batch, batch_idx):
         """Training step for semi-supervised training."""

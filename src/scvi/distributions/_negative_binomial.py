@@ -17,7 +17,7 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
-from ._utils import _mps_supports_lgamma_on_noncontiguous, _needs_cpu_detour
+from ._utils import ParamReprMixin, _mps_supports_lgamma_on_noncontiguous, _needs_cpu_detour
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -302,7 +302,7 @@ def _gamma(theta: torch.Tensor, mu: torch.Tensor, on_mps: bool = False) -> Gamma
     return Gamma(concentration=concentration, rate=rate)
 
 
-class Poisson(PoissonTorch):
+class Poisson(ParamReprMixin, PoissonTorch):
     """Poisson distribution.
 
     Parameters
@@ -327,18 +327,6 @@ class Poisson(PoissonTorch):
         super().__init__(rate=rate, validate_args=validate_args)
         self.scale = scale
 
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
-
     def get_normalized(self, key) -> torch.Tensor:
         if key == "mu":
             return self.rate
@@ -348,7 +336,7 @@ class Poisson(PoissonTorch):
             raise ValueError(f"normalized key {key} not recognized")
 
 
-class NegativeBinomial(Distribution):
+class NegativeBinomial(ParamReprMixin, Distribution):
     r"""Negative binomial distribution.
 
     One of the following parameterizations must be provided:
@@ -478,18 +466,6 @@ class NegativeBinomial(Distribution):
     def _gamma(self) -> Gamma:
         return _gamma(self.theta, self.mu, self.on_mps)
 
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
-
 
 class ZeroInflatedNegativeBinomial(NegativeBinomial):
     r"""Zero-inflated negative binomial distribution.
@@ -604,7 +580,7 @@ class ZeroInflatedNegativeBinomial(NegativeBinomial):
         )
 
 
-class NegativeBinomialMixture(Distribution):
+class NegativeBinomialMixture(ParamReprMixin, Distribution):
     """Negative binomial mixture distribution.
 
     See :class:`~scvi.distributions.NegativeBinomial` for further description
@@ -723,15 +699,3 @@ class NegativeBinomialMixture(Distribution):
             eps=1e-08,
             lgamma_fn=lgamma_fn,
         )
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"

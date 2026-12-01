@@ -5,7 +5,7 @@ from torch.distributions import constraints
 from torch.distributions.utils import broadcast_all
 
 from ._constraints import open_interval, optional_constraint
-from ._utils import _needs_cpu_detour
+from ._utils import ParamReprMixin, _needs_cpu_detour
 
 
 def _binomial_probe(count: torch.Tensor) -> torch.Tensor:
@@ -13,7 +13,7 @@ def _binomial_probe(count: torch.Tensor) -> torch.Tensor:
     return torch.binomial(count, torch.full_like(count, 0.5))
 
 
-class BetaBinomial(BetaBinomialDistribution):
+class BetaBinomial(ParamReprMixin, BetaBinomialDistribution):
     r"""Beta binomial distribution.
 
     One of the following parameterizations must be provided:
@@ -139,15 +139,3 @@ class BetaBinomial(BetaBinomialDistribution):
 
         counts = Binomial(total_count, probs, validate_args=False).sample()
         return counts.to(device)
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"

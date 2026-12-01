@@ -9,6 +9,26 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+class ParamReprMixin:
+    """Mixin giving a distribution a ``__repr__`` listing its parameters.
+
+    Scalar parameters are shown by value, tensors by size; parameters that are ``None``
+    are omitted.
+    """
+
+    def __repr__(self) -> str:
+        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
+        args_string = ", ".join(
+            [
+                f"{p}: "
+                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
+                for p in param_names
+                if self.__dict__[p] is not None
+            ]
+        )
+        return self.__class__.__name__ + "(" + args_string + ")"
+
+
 @cache
 def _mps_supports(op: Callable[[torch.Tensor], torch.Tensor]) -> bool:
     """Whether ``op`` has an MPS kernel in the torch build in use.
