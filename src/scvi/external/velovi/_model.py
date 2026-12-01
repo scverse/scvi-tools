@@ -23,12 +23,16 @@ from scvi.train._config import merge_kwargs
 from scvi.utils._docstrings import devices_dsp, setup_anndata_dsp
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
     from typing import Literal
 
     from anndata import AnnData
 
 logger = logging.getLogger(__name__)
+
+# Upper bound on the number of rows (``n_posterior_samples * n_cells``) decoded in one pass when
+# drawing several posterior samples per minibatch.
+_POSTERIOR_SAMPLE_MAX_ROWS = 4096
 
 
 def _softplus_inverse(x: np.ndarray) -> np.ndarray:
@@ -205,6 +209,52 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         )
         return runner()
 
+    def _iter_posterior_samples(
+        self,
+        tensors: dict[str, torch.Tensor],
+        n_samples: int,
+        generative_kwargs: dict | None = None,
+    ) -> Iterator[tuple[dict, dict, int]]:
+        """Posterior samples of the generative outputs for one minibatch.
+
+        The encoder runs once per minibatch. The ``n_samples`` latent draws are decoded in
+        chunks of ``k`` draws that are folded into the batch axis, i.e. every tensor in the
+        yielded generative outputs has ``k * n_cells`` rows ordered sample-major
+        (row ``i_sample * n_cells + i_cell``).
+
+        Yields
+        ------
+        Tuples of ``(inference_outputs, generative_outputs, k)``.
+        """
+        if n_samples == 1:
+            inference_outputs, generative_outputs = self.module.forward(
+                tensors=tensors,
+                compute_loss=False,
+                generative_kwargs=generative_kwargs,
+            )
+            yield inference_outputs, generative_outputs, 1
+            return
+
+        inference_inputs = self.module._get_inference_input(tensors)
+        inference_outputs = self.module.inference(**inference_inputs, n_samples=n_samples)
+        z = inference_outputs["z"]  # (n_samples, n_cells, n_latent)
+        n_cells = z.shape[1]
+        chunk_size = max(_POSTERIOR_SAMPLE_MAX_ROWS // max(n_cells, 1), 1)
+        for start in range(0, n_samples, chunk_size):
+            z_chunk = z[start : start + chunk_size]
+            k = z_chunk.shape[0]
+            chunk_inference_outputs = {**inference_outputs, "z": z_chunk.reshape(k * n_cells, -1)}
+            generative_inputs = self.module._get_generative_input(tensors, chunk_inference_outputs)
+            generative_outputs = self.module.generative(
+                **generative_inputs, **(generative_kwargs or {})
+            )
+            yield chunk_inference_outputs, generative_outputs, k
+
+    @staticmethod
+    def _split_samples(output: torch.Tensor, k: int) -> np.ndarray:
+        """``(k * n_cells, ...)`` tensor to a ``(k, n_cells, ...)`` NumPy array."""
+        return output.cpu().numpy().reshape(k, -1, *output.shape[1:])
+
     @torch.inference_mode()
     def get_state_assignment(
         self,
@@ -274,17 +324,12 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         states = []
         for tensors in scdl:
             minibatch_samples = []
-            for _ in range(n_samples):
-                _, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                )
+            for _, generative_outputs, k in self._iter_posterior_samples(tensors, n_samples):
                 output = generative_outputs["px_pi"]
                 output = output[..., gene_mask, :]
-                output = output.cpu().numpy()
-                minibatch_samples.append(output)
+                minibatch_samples.append(self._split_samples(output, k))
             # samples by cells by genes by four
-            states.append(np.stack(minibatch_samples, axis=0))
+            states.append(np.concatenate(minibatch_samples, axis=0))
             if return_mean:
                 states[-1] = np.mean(states[-1], axis=0)
 
@@ -385,11 +430,7 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         times = []
         for tensors in scdl:
             minibatch_samples = []
-            for _ in range(n_samples):
-                _, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                )
+            for _, generative_outputs, _ in self._iter_posterior_samples(tensors, n_samples):
                 pi = generative_outputs["px_pi"]
                 ind_prob = pi[..., 0]
                 steady_prob = pi[..., 1]

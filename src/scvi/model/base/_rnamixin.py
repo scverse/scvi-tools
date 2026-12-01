@@ -11,6 +11,7 @@ import pandas as pd
 import torch
 import torch.distributions as db
 from pyro.distributions.util import deep_to
+from scipy.sparse import csr_matrix, vstack
 
 from scvi import REGISTRY_KEYS, settings
 from scvi.data._utils import _validate_adata_dataloader_input
@@ -19,7 +20,14 @@ from scvi.distributions._utils import (
     _needs_cpu_detour,
     subset_distribution,
 )
-from scvi.model._utils import _get_batch_code_from_category, scrna_raw_counts_properties
+from scvi.model._utils import (
+    _get_batch_code_from_category,
+    _get_feature_mask,
+    _get_n_obs_from_dataloader,
+    _iter_transform_batch_outputs,
+    _OutputBuffer,
+    scrna_raw_counts_properties,
+)
 from scvi.model.base._de_core import _de_core
 from scvi.model.utils import _de_core_for_annbatch
 from scvi.module.base._decorators import _move_data_to_device
@@ -240,17 +248,38 @@ class RNASeqMixin:
         """
         _validate_adata_dataloader_input(self, adata, dataloader)
 
+        presampled_rows = None
         if dataloader is None:
             adata = self._validate_anndata(adata)
 
             if indices is None:
                 indices = np.arange(adata.n_obs)
+            loader_indices = indices
             if n_samples_overall is not None:
                 assert n_samples == 1  # default value
-                n_samples = n_samples_overall // len(indices) + 1
+                indices_arr = np.asarray(indices)
+                if (
+                    (weights is None or weights == "uniform")
+                    and indices_arr.ndim == 1
+                    and indices_arr.dtype != bool
+                    and len(indices_arr) > n_samples_overall
+                ):
+                    # Only ``n_samples_overall`` rows are returned and every cell gets a single
+                    # posterior sample, so choose the rows (with replacement) up front and only
+                    # run the model on the selected cells. This is equal in distribution to
+                    # sampling every cell and subsampling the rows afterwards.
+                    presampled_rows = np.random.choice(
+                        len(indices_arr), n_samples_overall, replace=True
+                    )
+                    unique_rows, presampled_inverse = np.unique(
+                        presampled_rows, return_inverse=True
+                    )
+                    loader_indices = indices_arr[unique_rows]
+                else:
+                    n_samples = n_samples_overall // len(indices) + 1
             data_loader_kwargs = data_loader_kwargs or {}
             scdl = self._make_data_loader(
-                adata=adata, indices=indices, batch_size=batch_size, **data_loader_kwargs
+                adata=adata, indices=loader_indices, batch_size=batch_size, **data_loader_kwargs
             )
 
             transform_batch = _get_batch_code_from_category(
@@ -295,21 +324,37 @@ class RNASeqMixin:
                 "batches."
             )
 
-        exprs = []
+        # The samples dimension is only needed if samples are returned or resampled afterwards;
+        # otherwise it is averaged out on the device, minibatch by minibatch.
+        mean_over_samples = n_samples > 1 and return_mean and n_samples_overall is None
+        # Decoding several batches from the same posterior sample only requires re-running the
+        # decoder. Keep a full forward pass per batch for minified models.
+        encode_once = (
+            not store_distributions and getattr(self.module, "minified_data_type", None) is None
+        )
+        n_transform_batch = len(transform_batch)
+        for batch in transform_batch:
+            # raises if the module does not support ``transform_batch``
+            self._get_transform_batch_gen_kwargs(batch)
+
+        exprs = _OutputBuffer(_get_n_obs_from_dataloader(scdl))
         zs = []
         qz_store = DistributionConcatenator()
         px_store = DistributionConcatenator()
         for tensors in scdl:
-            per_batch_exprs = []
-            for batch in track(transform_batch, disable=silent):
-                generative_kwargs = self._get_transform_batch_gen_kwargs(batch)
-                inference_kwargs = {"n_samples": n_samples}
-                inference_outputs, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    inference_kwargs=inference_kwargs,
-                    generative_kwargs=generative_kwargs,
-                    compute_loss=False,
-                )
+            exprs_sum = None
+            for inference_outputs, generative_outputs in track(
+                _iter_transform_batch_outputs(
+                    self.module,
+                    tensors,
+                    transform_batch,
+                    n_samples=n_samples,
+                    encode_once=encode_once,
+                    generative_kwargs_fn=self._get_transform_batch_gen_kwargs,
+                ),
+                total=n_transform_batch,
+                disable=silent,
+            ):
                 px_generative = generative_outputs["px"]
                 if isinstance(px_generative, torch.Tensor):
                     exp_ = px_generative
@@ -317,41 +362,49 @@ class RNASeqMixin:
                     exp_ = px_generative.get_normalized(generative_output_key)
                 exp_ = exp_[..., gene_mask]
                 exp_ *= scaling
-                per_batch_exprs.append(exp_[None].cpu())
+                # accumulate on the device, a single host transfer per minibatch
+                exprs_sum = exp_ if exprs_sum is None else exprs_sum + exp_
                 if store_distributions:
                     qz_store.store_distribution(inference_outputs["qz"])
                     px_store.store_distribution(generative_outputs["px"])
 
-            zs.append(inference_outputs["z"].cpu())
-            per_batch_exprs = torch.cat(per_batch_exprs, dim=0).mean(0).numpy()
-            exprs.append(per_batch_exprs)
+            if store_distributions:
+                zs.append(inference_outputs["z"].cpu())
+            if n_transform_batch > 1:
+                exprs_sum = exprs_sum / n_transform_batch
+            if mean_over_samples:
+                exprs_sum = exprs_sum.mean(0)
+            exprs.add(exprs_sum.cpu().numpy())
 
         cell_axis = 1 if n_samples > 1 else 0
-        exprs = np.concatenate(exprs, axis=cell_axis)
-        zs = torch.concat(zs, dim=cell_axis)
+        exprs = exprs.get()
 
         if n_samples_overall is not None:
-            # Converts the 3d tensor to a 2d tensor
-            exprs = exprs.reshape(-1, exprs.shape[-1])
-            n_samples_ = exprs.shape[0]
-            if (weights is None) or weights == "uniform":
-                p = None
+            if presampled_rows is not None:
+                # rows were chosen before running the model, one sample per selected cell
+                exprs = exprs[presampled_inverse]
+                ind_ = presampled_rows
             else:
-                qz = qz_store.get_concatenated_distributions(axis=0)
-                x_axis = 0 if n_samples == 1 else 1
-                px = px_store.get_concatenated_distributions(axis=x_axis)
-                p = self.get_importance_weights(
-                    adata,
-                    indices,
-                    qz=qz,
-                    px=px,
-                    zs=zs,
-                    **importance_weighting_kwargs,
-                )
-            ind_ = np.random.choice(n_samples_, n_samples_overall, p=p, replace=True)
-            exprs = exprs[ind_]
-        elif n_samples > 1 and return_mean:
-            exprs = exprs.mean(0)
+                # Converts the 3d tensor to a 2d tensor
+                exprs = exprs.reshape(-1, exprs.shape[-1])
+                n_samples_ = exprs.shape[0]
+                if (weights is None) or weights == "uniform":
+                    p = None
+                else:
+                    zs = torch.concat(zs, dim=cell_axis)
+                    qz = qz_store.get_concatenated_distributions(axis=0)
+                    x_axis = 0 if n_samples == 1 else 1
+                    px = px_store.get_concatenated_distributions(axis=x_axis)
+                    p = self.get_importance_weights(
+                        adata,
+                        indices,
+                        qz=qz,
+                        px=px,
+                        zs=zs,
+                        **importance_weighting_kwargs,
+                    )
+                ind_ = np.random.choice(n_samples_, n_samples_overall, p=p, replace=True)
+                exprs = exprs[ind_]
 
         if (return_numpy is None or return_numpy is False) and dataloader is None:
             obs_names = adata.obs_names[indices]
@@ -573,7 +626,7 @@ class RNASeqMixin:
             if gene_list is None:
                 gene_mask = slice(None)
             else:
-                gene_mask = [gene in gene_list for gene in adata.var_names]
+                gene_mask = _get_feature_mask(adata.var_names, gene_list)
                 if not np.any(gene_mask):
                     raise ValueError(
                         "None of the provided genes in ``gene_list`` were detected in the data."
@@ -591,6 +644,7 @@ class RNASeqMixin:
             transform_batch = [None]
 
         x_hat = []
+        trailing_shape = None
         for tensors in dataloader:
             per_batch_exprs = []
             for batch in track(transform_batch, disable=silent):
@@ -605,11 +659,23 @@ class RNASeqMixin:
                 if len(transform_batch) == 1
                 else torch.stack(per_batch_exprs, dim=0).mean(0)
             )
-            x_hat.append(sparse.GCXS.from_numpy(per_batch_exprs.numpy()))
+            per_batch_exprs = per_batch_exprs.numpy()
+            trailing_shape = per_batch_exprs.shape[1:]
+            # Rows of a C-ordered array flattened to (batch_size, n_vars * n_samples) are already
+            # in the layout of a GCXS array compressed along the observation axis, so the CSR
+            # components can be reused as is. This avoids ``GCXS.from_numpy`` picking another
+            # compressed axis and ``sparse.concatenate`` re-sorting every minibatch.
+            x_hat.append(csr_matrix(per_batch_exprs.reshape(per_batch_exprs.shape[0], -1)))
 
         # (n_minibatches, batch_size, n_vars) -> (n_obs, n_vars) if n_samples == 1, else
         # (n_minibatches, batch_size, n_vars, n_samples) -> (n_obs, n_vars, n_samples)
-        return sparse.concatenate(x_hat, axis=0)
+        x_hat = vstack(x_hat, format="csr") if len(x_hat) > 1 else x_hat[0]
+        # index dtype as produced by ``sparse`` itself
+        return sparse.GCXS(
+            (x_hat.data, x_hat.indices.astype(np.int64), x_hat.indptr.astype(np.int64)),
+            shape=(x_hat.shape[0], *trailing_shape),
+            compressed_axes=(0,),
+        )
 
     @torch.inference_mode()
     def _get_denoised_samples(
@@ -846,9 +912,14 @@ class RNASeqMixin:
                         stacklevel=settings.warnings_stacklevel,
                     )
 
-        dropout_list = []
-        mean_list = []
+        gene_likelihood = self.module.gene_likelihood
+        # average over posterior samples on the device instead of keeping every sample on the host
+        mean_over_samples = bool(give_mean) and n_samples > 1
+        n_obs = _get_n_obs_from_dataloader(scdl)
+        dropout_list = _OutputBuffer(n_obs)
+        mean_list = _OutputBuffer(n_obs)
         dispersion_list = []
+        gene_dispersion = None
         for tensors in scdl:
             inference_kwargs = {"n_samples": n_samples}
             _, generative_outputs = self.module.forward(
@@ -859,30 +930,40 @@ class RNASeqMixin:
             px = generative_outputs["px"]
             px_r = px.theta
             px_rate = px.mu
-            if self.module.gene_likelihood == "zinb":
+            if gene_likelihood == "zinb":
                 px_dropout = px.zi_probs
-                dropout_list += [px_dropout.cpu().numpy()]
+                if mean_over_samples:
+                    px_dropout = px_dropout.mean(0)
+                dropout_list.add(px_dropout.cpu().numpy())
 
             n_batch = px_rate.size(0) if n_samples == 1 else px_rate.size(1)
-            if self.module.gene_likelihood != "poisson":
-                px_r = px_r.cpu().numpy()
-                if len(px_r.shape) == 1:
-                    dispersion_list += [np.repeat(px_r[np.newaxis, :], n_batch, axis=0)]
+            if gene_likelihood != "poisson":
+                if mean_over_samples and px_r.ndim == 3:
+                    dispersion_list += [px_r.mean(0).cpu().numpy()]
+                elif mean_over_samples and px_r.ndim == 1:
+                    # constant across cells and samples, no need to tile it
+                    gene_dispersion = px_r.cpu().numpy()
                 else:
-                    dispersion_list += [px_r]
-            mean_list += [px_rate.cpu().numpy()]
+                    px_r = px_r.cpu().numpy()
+                    if len(px_r.shape) == 1:
+                        dispersion_list += [np.repeat(px_r[np.newaxis, :], n_batch, axis=0)]
+                    else:
+                        dispersion_list += [px_r]
+            if mean_over_samples:
+                px_rate = px_rate.mean(0)
+            mean_list.add(px_rate.cpu().numpy())
 
-        means = np.concatenate(mean_list, axis=-2)
-        dispersions = np.concatenate(dispersion_list, axis=-2)
-        if self.module.gene_likelihood == "zinb":
-            dropout = np.concatenate(dropout_list, axis=-2)
-
-        if give_mean and n_samples > 1:
-            if self.module.gene_likelihood == "zinb":
-                dropout = dropout.mean(0)
-            if self.module.gene_likelihood != "poisson":
-                dispersions = dispersions.mean(0)
-            means = means.mean(0)
+        means = mean_list.get()
+        if gene_likelihood == "zinb":
+            dropout = dropout_list.get()
+        if gene_likelihood != "poisson":
+            if gene_dispersion is not None:
+                dispersions = gene_dispersion
+            else:
+                dispersions = np.concatenate(dispersion_list, axis=-2)
+                if mean_over_samples and dispersions.ndim == 2 and px_r.ndim != 3:
+                    # legacy behavior for (n_cells, n_genes) dispersions
+                    dispersions = dispersions.mean(0)
 
         return_dict = {}
         return_dict["mean"] = means

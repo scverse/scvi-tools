@@ -23,6 +23,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Number of Monte Carlo samples per forward pass used by default for the marginal log-likelihood
+# on CUDA devices (upper bound, see ``VAEMixin.get_marginal_ll``).
+_MAX_MC_SAMPLES_PER_PASS_CUDA = 25
+
+
+def _get_minibatch_size(tensors) -> int | None:
+    """Number of observations in a minibatch of tensors, ``None`` if it cannot be determined."""
+    if not isinstance(tensors, dict):
+        return None
+    for value in tensors.values():
+        if isinstance(value, torch.Tensor) and value.ndim > 0:
+            return int(value.shape[0])
+    return None
+
 
 class VAEMixin:
     """Universal variational auto-encoder (VAE) methods."""
@@ -153,7 +167,9 @@ class VAEMixin:
         -----
         This is not the negative log-likelihood, so higher is better.
         """
-        from numpy import mean
+        from inspect import signature
+
+        from numpy import average, mean
 
         if not hasattr(self.module, "marginal_ll"):
             raise NotImplementedError(
@@ -179,15 +195,37 @@ class VAEMixin:
                         stacklevel=settings.warnings_stacklevel,
                     )
 
-        log_likelihoods: list[float | Tensor] = [
-            self.module.marginal_ll(
-                tensors, n_mc_samples=n_mc_samples, return_mean=return_mean, **kwargs
+        if (
+            "n_mc_samples_per_pass" not in kwargs
+            and "n_mc_samples_per_pass" in signature(self.module.marginal_ll).parameters
+            and getattr(self.device, "type", None) == "cuda"
+        ):
+            # A single Monte Carlo sample per forward pass is the fastest option on CPU, but is
+            # much slower than batching the samples on a GPU. Only divisors of ``n_mc_samples``
+            # are used so that exactly ``n_mc_samples`` samples are drawn.
+            kwargs["n_mc_samples_per_pass"] = max(
+                d for d in range(1, _MAX_MC_SAMPLES_PER_PASS_CUDA + 1) if n_mc_samples % d == 0
             )
-            for tensors in dataloader
-        ]
+
+        log_likelihoods: list[float | Tensor] = []
+        n_obs_per_minibatch: list[int] = []
+        for tensors in dataloader:
+            log_likelihoods.append(
+                self.module.marginal_ll(
+                    tensors, n_mc_samples=n_mc_samples, return_mean=return_mean, **kwargs
+                )
+            )
+            n_obs_per_minibatch.append(_get_minibatch_size(tensors))
 
         if return_mean:
-            return mean(log_likelihoods)
+            if any(n is None for n in n_obs_per_minibatch):
+                return mean(log_likelihoods)
+            # weight minibatch means by their size, the last minibatch is usually smaller
+            try:
+                values = [float(ll) for ll in log_likelihoods]
+            except (TypeError, ValueError):
+                return mean(log_likelihoods)
+            return average(values, weights=n_obs_per_minibatch)
         else:
             return torch.cat(log_likelihoods, dim=0)
 

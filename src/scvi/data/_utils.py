@@ -67,14 +67,14 @@ def scipy_to_torch_sparse(x: sp_sparse.csr_matrix | sp_sparse.csc_matrix) -> Ten
     :class:`~torch.Tensor`
         A sparse tensor equivalent to `x`.
     """
-    if isinstance(x, sp_sparse.csr_matrix):
+    if sp_sparse.issparse(x) and x.format == "csr":
         return sparse_csr_tensor(
             as_tensor(x.indptr),
             as_tensor(x.indices),
             as_tensor(x.data),
             size=x.shape,
         )
-    elif isinstance(x, sp_sparse.csc_matrix):
+    elif sp_sparse.issparse(x) and x.format == "csc":
         return sparse_csc_tensor(
             as_tensor(x.indptr),
             as_tensor(x.indices),
@@ -83,7 +83,8 @@ def scipy_to_torch_sparse(x: sp_sparse.csr_matrix | sp_sparse.csc_matrix) -> Ten
         )
     else:
         raise TypeError(
-            "`x` must be of type `scipy.sparse.csr_matrix` or `scipy.sparse.csc_matrix`."
+            "`x` must be a SciPy sparse matrix or array in CSR or CSC format "
+            "(e.g., `scipy.sparse.csr_matrix` or `scipy.sparse.csc_matrix`)."
         )
 
 
@@ -172,7 +173,8 @@ def _verify_and_correct_data_format(adata: AnnData, attr_name: str, attr_key: st
     data_loc_str = (
         f"adata.{attr_name}[{attr_key}]" if attr_key is not None else f"adata.{attr_name}"
     )
-    if sp_sparse.isspmatrix(data) and data.getformat() != "csr":
+    # ``issparse`` covers both sparse matrices and sparse arrays (``isspmatrix`` only the former)
+    if sp_sparse.issparse(data) and data.format != "csr":
         warnings.warn(
             "Training will be faster when sparse matrix is formatted as CSR. It is safe to cast "
             "before model initialization.",
@@ -258,7 +260,7 @@ def _check_nonnegative_integers(
 
     if isinstance(data, np.ndarray):
         data = data
-    elif issubclass(type(data), sp_sparse.spmatrix):
+    elif sp_sparse.issparse(data):
         data = data.data
     elif isinstance(data, pd.DataFrame):
         data = data.to_numpy()

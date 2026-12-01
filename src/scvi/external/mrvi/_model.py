@@ -19,7 +19,6 @@ from scvi.data._utils import _validate_adata_dataloader_input
 from scvi.distributions._utils import DistributionConcatenator
 from scvi.external.mrvi._module import MRVAE
 from scvi.external.mrvi._types import MRVIReduction
-from scvi.external.mrvi._utils import rowwise_max_excluding_diagonal
 from scvi.model._utils import _get_batch_code_from_category
 from scvi.model.base import (
     ArchesMixin,
@@ -47,6 +46,83 @@ if TYPE_CHECKING:
     from scvi._types import AnnOrMuData, Number
 
 logger = logging.getLogger(__name__)
+
+
+# Upper bound on the number of elements of the temporaries used for the aggregated-posterior
+# log-probabilities (``n_query_cells * n_components`` per chunk).
+_LOG_PROB_CHUNK_ELEMENTS = 2**24
+
+# Upper bound on the number of rows (``mc_samples * n_counterfactual_samples * n_cells``) pushed
+# through the ``u`` to ``z`` encoder in a single pass when computing counterfactuals.
+_COUNTERFACTUAL_MAX_ROWS = 2**18
+
+_DEFAULT_REDUCTION_FN = MRVIReduction.__dataclass_fields__["fn"].default
+
+
+def _is_out_of_memory_error(err: BaseException) -> bool:
+    """Whether ``err`` is an accelerator / host out-of-memory error."""
+    oom_cls = getattr(torch, "OutOfMemoryError", None)
+    if oom_cls is not None and isinstance(err, oom_cls):
+        return True
+    return isinstance(err, RuntimeError) and "out of memory" in str(err).lower()
+
+
+def _counterfactual_chunk_size(use_vmap: bool, n_cells: int, mc_samples: int | None) -> int:
+    """Number of counterfactual samples to evaluate per pass.
+
+    ``use_vmap=False`` processes one counterfactual sample at a time (lowest memory). Otherwise,
+    as many samples as fit in ``_COUNTERFACTUAL_MAX_ROWS`` rows are processed together.
+    """
+    if not use_vmap:
+        return 1
+    rows_per_sample = max(n_cells, 1) * max(mc_samples or 1, 1)
+    return max(_COUNTERFACTUAL_MAX_ROWS // rows_per_sample, 1)
+
+
+def _is_on_device_reduction(reduction: MRVIReduction) -> bool:
+    """Grouped reductions with the default ``fn`` are plain per-group averages.
+
+    Those are accumulated on the model device; reductions with a user-supplied ``fn`` go through
+    :class:`~xarray.DataArray` objects.
+    """
+    return reduction.group_by is not None and reduction.fn is _DEFAULT_REDUCTION_FN
+
+
+def _component_log_probs(u: Tensor, loc: Tensor, scale: Tensor) -> Tensor:
+    """Log-density of ``u`` under each diagonal Gaussian ``N(loc_k, scale_k)``.
+
+    Closed form of ``Independent(Normal(loc, scale), 1).log_prob(u.unsqueeze(-2))`` that avoids
+    the ``(n_query, n_components, n_dim)`` temporary. Computed in double precision where the
+    device supports it, since the expanded quadratic form is prone to cancellation.
+
+    Parameters
+    ----------
+    u
+        Query points of shape ``(n_query, n_dim)``.
+    loc
+        Component means of shape ``(n_components, n_dim)``.
+    scale
+        Component scales of shape ``(n_components, n_dim)``.
+
+    Returns
+    -------
+    Tensor of shape ``(n_query, n_components)`` with the dtype of ``u``.
+    """
+    out_dtype = u.dtype
+    n_dim = u.shape[-1]
+    if u.device.type == "mps":
+        # No float64 on MPS: fall back to the direct (broadcast) formula.
+        quad = (((u.unsqueeze(-2) - loc) / scale) ** 2).sum(-1)
+        log_det = scale.log().sum(-1)
+    else:
+        u, loc, scale = u.double(), loc.double(), scale.double()
+        inv_var = scale.pow(-2)
+        quad = (
+            (u**2) @ inv_var.T - 2.0 * (u @ (loc * inv_var).T) + (loc**2 * inv_var).sum(-1)
+        ).clamp_(min=0.0)
+        log_det = scale.log().sum(-1)
+    log_prob = -0.5 * quad - log_det - 0.5 * n_dim * float(np.log(2 * np.pi))
+    return log_prob.to(out_dtype)
 
 
 DEFAULT_TRAIN_KWARGS = {
@@ -113,10 +189,6 @@ class MRVI(
 
     Notes
     -----
-    This implementation of MRVI is in PyTorch.
-    This will become the default version in v1.4.3 for MRVI.
-    The JAX version is deprecated starting v1.5.
-
     See further usage examples in the following tutorial:
 
     1. :doc:`/tutorials/notebooks/scrna/MrVI_tutorial`
@@ -134,14 +206,6 @@ class MRVI(
 
     def __init__(self, adata: AnnData | None = None, registry: dict | None = None, **model_kwargs):
         super().__init__(adata, registry)
-
-        warnings.warn(
-            "You are using the Torch Version of MrVI, starting v1.4.3, "
-            "This will become the default version of MrVI instead of the Jax backend version, "
-            "which will be removed in v1.5",
-            DeprecationWarning,
-            stacklevel=settings.warnings_stacklevel,
-        )
 
         n_batch = self.summary_stats.n_batch
         n_labels = self.summary_stats.n_labels
@@ -423,6 +487,7 @@ class MRVI(
         else:
             return np.concatenate(us, axis=0)
 
+    @torch.inference_mode()
     def compute_local_statistics(
         self,
         reductions: list[MRVIReduction],
@@ -459,8 +524,6 @@ class MRVI(
             Number of Monte Carlo samples to use for computing the local statistics. Only applies
             if using sampled representations.
         """
-        from functools import partial
-
         from scvi.external.mrvi._types import _parse_local_statistics_requirements
 
         use_vmap = use_vmap if use_vmap != "auto" else self.summary_stats.n_sample < 500
@@ -489,35 +552,46 @@ class MRVI(
         n_sample = self.summary_stats.n_sample
 
         reqs = _parse_local_statistics_requirements(reductions)
+        if reqs.needs_normalized_distances and norm != "l2":
+            raise ValueError(f"Norm must be 'l2' when using normalized distances. Got {norm}.")
 
-        def mapped_inference_fn(
+        # Grouped reductions with the default ``fn`` are accumulated on the model device. All
+        # other reductions need the per-cell statistics as ``xarray`` objects on the host.
+        device_reductions = [r for r in reductions if _is_on_device_reduction(r)]
+        xr_inputs = {r.input for r in reductions if not _is_on_device_reduction(r)}
+        group_codes = {}
+        for r in device_reductions:
+            if r.group_by not in group_codes:
+                group_codes[r.group_by] = pd.factorize(adata.obs[r.group_by])
+        device_sums = {}
+        device_seen = {}
+
+        cf_sample_ids = torch.arange(n_sample)
+
+        def counterfactual_z(
             x: torch.Tensor,
             sample_index: torch.Tensor,
-            cf_sample: torch.Tensor,
             use_mean: bool,
             mc_samples: int | None = None,
-        ):
-            def inference_fn(cf):
-                return self.module.inference(
-                    x, sample_index, cf_sample=cf, mc_samples=mc_samples, use_mean=use_mean
+        ) -> torch.Tensor:
+            try:
+                return self.module.inference_counterfactual(
+                    x,
+                    sample_index,
+                    cf_sample_ids,
+                    mc_samples=mc_samples,
+                    use_mean=use_mean,
+                    # ``use_vmap=True``: many counterfactual samples per pass (fast, memory
+                    # hungry). ``use_vmap=False``: one counterfactual sample at a time. Either
+                    # way the encoder from ``x`` to ``u`` runs once per minibatch.
+                    chunk_size=_counterfactual_chunk_size(
+                        use_vmap, x.shape[0], None if use_mean else mc_samples
+                    ),
                 )["z"]
-
-            inference_partial = partial(
-                self.module.inference, x, sample_index, mc_samples=mc_samples, use_mean=use_mean
-            )
-
-            if use_vmap:
-                return torch.vmap(inference_fn, in_dims=0, out_dims=-2, randomness="different")(
-                    cf_sample
-                )
-            else:
-
-                def per_sample_inference_fn(cf_sample):
-                    return inference_partial(cf_sample=cf_sample)["z"]
-
-                return torch.stack(
-                    [per_sample_inference_fn(cf_sample=cf_sample_i) for cf_sample_i in cf_sample]
-                ).permute(1, 0, 2)  # (n_cells, n_samples, n_latent)
+            except RuntimeError as e:
+                if use_vmap and _is_out_of_memory_error(e):
+                    raise RuntimeError("Out of memory. Try setting use_vmap=False.") from e
+                raise
 
         ungrouped_data_arrs = {}
         grouped_data_arrs = {}
@@ -526,6 +600,7 @@ class MRVI(
         for gr in reqs.grouped_reductions:
             grouped_data_arrs[gr.name] = {}  # Will map group category to running the group sum.
 
+        sample_order = self.sample_order[:n_sample]
         batch_cursor = 0
         for tensor in tqdm(scdl):
             n_cells = tensor[REGISTRY_KEYS.X_KEY].shape[0]
@@ -534,86 +609,98 @@ class MRVI(
             else:
                 indices = np.arange(batch_cursor, batch_cursor + n_cells)
             batch_cursor += n_cells
-            cf_sample = np.broadcast_to(np.arange(n_sample)[:, None, None], (n_sample, n_cells, 1))
             inf_inputs = self.module._get_inference_input(
                 tensor,
             )
+            x = torch.as_tensor(inf_inputs["x"], device=self.device)
+            sample_index = torch.as_tensor(inf_inputs["sample_index"], device=self.device)
             cell_names = adata.obs_names[indices].values
-            sample_order = self.sample_order[:n_sample]
+
+            # Per-cell statistics on the model device, keyed by reduction input.
+            stats = {}
 
             if reqs.needs_mean_representations:
-                try:
-                    mean_zs_ = mapped_inference_fn(
-                        x=torch.as_tensor(inf_inputs["x"], device=self.device),
-                        sample_index=torch.as_tensor(
-                            inf_inputs["sample_index"], device=self.device
-                        ),
-                        cf_sample=torch.tensor(cf_sample, device=self.device),
-                        use_mean=True,
+                mean_zs_ = counterfactual_z(x, sample_index, use_mean=True)
+                stats["mean_representations"] = mean_zs_  # (n_cells, n_samples, n_latent)
+                if "mean_representations" in xr_inputs:
+                    mean_zs = xr.DataArray(
+                        mean_zs_.detach().cpu().numpy(),
+                        dims=["cell_name", "sample", "latent_dim"],
+                        coords={
+                            "cell_name": cell_names,
+                            "sample": sample_order,
+                        },
+                        name="sample_representations",
                     )
-                except RuntimeError as e:
-                    if use_vmap:
-                        raise RuntimeError("Out of memory. Try setting use_vmap=False.") from e
-                    else:
-                        raise e
-
-                mean_zs = xr.DataArray(
-                    mean_zs_.detach().cpu().numpy(),
-                    dims=["cell_name", "sample", "latent_dim"],
-                    coords={
-                        "cell_name": cell_names,
-                        "sample": sample_order,
-                    },
-                    name="sample_representations",
-                )
             if reqs.needs_sampled_representations:
-                sampled_zs_ = mapped_inference_fn(
-                    x=torch.as_tensor(inf_inputs["x"], device=self.device),
-                    sample_index=torch.as_tensor(inf_inputs["sample_index"], device=self.device),
-                    cf_sample=torch.tensor(cf_sample, device=self.device),
-                    use_mean=False,
-                    mc_samples=mc_samples,
+                sampled_zs_ = counterfactual_z(
+                    x, sample_index, use_mean=False, mc_samples=mc_samples
                 )  # (n_mc_samples, n_cells, n_samples, n_latent)
                 sampled_zs_ = sampled_zs_.permute((1, 0, 2, 3))
-                sampled_zs = xr.DataArray(
-                    sampled_zs_.detach().cpu().numpy(),
-                    dims=["cell_name", "mc_sample", "sample", "latent_dim"],
-                    coords={
-                        "cell_name": cell_names,
-                        "sample": sample_order,
-                    },
-                    name="sample_representations",
-                )
+                stats["sampled_representations"] = sampled_zs_
+                if "sampled_representations" in xr_inputs:
+                    sampled_zs = xr.DataArray(
+                        sampled_zs_.detach().cpu().numpy(),
+                        dims=["cell_name", "mc_sample", "sample", "latent_dim"],
+                        coords={
+                            "cell_name": cell_names,
+                            "sample": sample_order,
+                        },
+                        name="sample_representations",
+                    )
 
             if reqs.needs_mean_distances:
-                mean_dists = self._compute_distances_from_representations(
-                    mean_zs_, cell_names, norm=norm, return_numpy=True
-                )
+                mean_dists_ = self._pairwise_distances(mean_zs_, norm=norm)
+                stats["mean_distances"] = mean_dists_
+                if "mean_distances" in xr_inputs:
+                    mean_dists = self._distances_to_xarray(mean_dists_, cell_names)
 
             if reqs.needs_sampled_distances or reqs.needs_normalized_distances:
-                sampled_dists = self._compute_distances_from_representations(
-                    sampled_zs_, cell_names, norm=norm, return_numpy=True
-                )
+                sampled_dists_ = self._pairwise_distances(sampled_zs_, norm=norm)
+                stats["sampled_distances"] = sampled_dists_
+                if xr_inputs & {"sampled_distances", "normalized_distances"}:
+                    sampled_dists = self._distances_to_xarray(sampled_dists_, cell_names)
 
                 if reqs.needs_normalized_distances:
-                    if norm != "l2":
-                        raise ValueError(
-                            f"Norm must be 'l2' when using normalized distances. Got {norm}."
-                        )
                     (
                         normalization_means,
                         normalization_vars,
                     ) = self._compute_local_baseline_dists(
-                        tensor, mc_samples=mc_samples
+                        tensor, mc_samples=mc_samples, return_numpy=False
                     )  # both are shape (n_cells,)
-                    normalization_means = normalization_means.reshape(-1, 1, 1, 1)
-                    normalization_vars = normalization_vars.reshape(-1, 1, 1, 1)
-                    normalized_dists = (
-                        (sampled_dists - normalization_means) / (normalization_vars**0.5)
-                    ).mean(dim="mc_sample")  # (n_cells, n_samples, n_samples)
+                    stats["normalized_distances"] = (
+                        (sampled_dists_ - normalization_means.reshape(-1, 1, 1, 1))
+                        / (normalization_vars.reshape(-1, 1, 1, 1) ** 0.5)
+                    ).mean(dim=1)  # (n_cells, n_samples, n_samples)
+                    if "normalized_distances" in xr_inputs:
+                        normalization_means = normalization_means.cpu().numpy()
+                        normalization_vars = normalization_vars.cpu().numpy()
+                        normalized_dists = (
+                            (sampled_dists - normalization_means.reshape(-1, 1, 1, 1))
+                            / (normalization_vars.reshape(-1, 1, 1, 1) ** 0.5)
+                        ).mean(dim="mc_sample")  # (n_cells, n_samples, n_samples)
 
             # Compute each reduction
             for r in reductions:
+                if r.input not in stats:
+                    raise ValueError(f"Unknown reduction input: {r.input}")
+
+                if _is_on_device_reduction(r):
+                    values = stats[r.input]
+                    codes, uniques = group_codes[r.group_by]
+                    batch_codes = torch.as_tensor(codes[indices], device=values.device)
+                    valid = batch_codes >= 0
+                    if r.name not in device_sums:
+                        device_sums[r.name] = torch.zeros(
+                            (len(uniques), *values.shape[1:]),
+                            dtype=values.dtype,
+                            device=values.device,
+                        )
+                        device_seen[r.name] = np.zeros(len(uniques), dtype=bool)
+                    device_sums[r.name].index_add_(0, batch_codes[valid], values[valid])
+                    device_seen[r.name][codes[indices][codes[indices] >= 0]] = True
+                    continue
+
                 if r.input == "mean_representations":
                     inputs = mean_zs
                 elif r.input == "sampled_representations":
@@ -622,10 +709,8 @@ class MRVI(
                     inputs = mean_dists
                 elif r.input == "sampled_distances":
                     inputs = sampled_dists
-                elif r.input == "normalized_distances":
-                    inputs = normalized_dists
                 else:
-                    raise ValueError(f"Unknown reduction input: {r.input}")
+                    inputs = normalized_dists
 
                 outputs = r.fn(inputs)
 
@@ -646,6 +731,32 @@ class MRVI(
                 else:
                     ungrouped_data_arrs[r.name].append(outputs)
 
+        # Wrap the on-device group sums into the same per-category DataArrays the xarray path
+        # produces.
+        for r in device_reductions:
+            if r.name not in device_sums:
+                continue
+            _, uniques = group_codes[r.group_by]
+            sums = device_sums[r.name].cpu().numpy()
+            if r.input in ("mean_representations", "sampled_representations"):
+                dims = ["sample", "latent_dim"]
+                coords = {"sample": sample_order}
+                name = "sample_representations"
+                if r.input == "sampled_representations":
+                    dims = ["mc_sample", *dims]
+            else:
+                dims = ["sample_x", "sample_y"]
+                coords = {"sample_x": sample_order, "sample_y": sample_order}
+                name = "sample_distances"
+                if r.input == "sampled_distances":
+                    dims = ["mc_sample", *dims]
+                    coords = {"mc_sample": np.arange(sums.shape[1]), **coords}
+            for i, cat in enumerate(uniques):
+                if device_seen[r.name][i]:
+                    grouped_data_arrs[r.name][cat] = xr.DataArray(
+                        sums[i], dims=dims, coords=coords, name=name
+                    ).assign_coords({f"{r.group_by}_name": cat})
+
         # Combine all outputs.
         final_data_arrs = {}
         for ur_name, ur_outputs in ungrouped_data_arrs.items():
@@ -663,8 +774,8 @@ class MRVI(
         return xr.Dataset(data_vars=final_data_arrs)
 
     def _compute_local_baseline_dists(
-        self, batch: dict, mc_samples: int = 250
-    ) -> tuple[npt.NDArray, npt.NDArray]:
+        self, batch: dict, mc_samples: int = 250, return_numpy: bool = True
+    ) -> tuple[npt.NDArray, npt.NDArray] | tuple[torch.Tensor, torch.Tensor]:
         """
         Approximate the distributions used as baselines for normalizing the local sample distances.
 
@@ -679,6 +790,8 @@ class MRVI(
             Batch of data to compute the local sample representation for.
         mc_samples
             Number of Monte Carlo samples to use for computing the local baseline distributions.
+        return_numpy
+            Whether to return NumPy arrays (default) or tensors on the model device.
         """
         mc_samples_per_cell = (
             mc_samples * 2
@@ -692,37 +805,43 @@ class MRVI(
         first_half_z, second_half_z = z[:mc_samples], z[mc_samples:]
         l2_dists = torch.sqrt(torch.sum((first_half_z - second_half_z) ** 2, axis=2)).T
 
-        return (
-            torch.mean(l2_dists, axis=1).detach().cpu().numpy(),
-            torch.var(l2_dists, axis=1).detach().cpu().numpy(),
-        )
+        means, variances = torch.mean(l2_dists, axis=1), torch.var(l2_dists, axis=1)
+        if return_numpy:
+            return means.detach().cpu().numpy(), variances.detach().cpu().numpy()
+        return means.detach(), variances.detach()
 
-    def _compute_distances_from_representations(
-        self,
-        reps: torch.Tensor,
-        cell_names: torch.Tensor,
-        norm: Literal["l2", "l1", "linf"] = "l2",
-        return_numpy: bool = True,
-    ) -> xr.DataArray:
+    @staticmethod
+    def _pairwise_distances(
+        reps: torch.Tensor, norm: Literal["l2", "l1", "linf"] = "l2"
+    ) -> torch.Tensor:
+        """Pairwise distances between the sample representations of each cell.
+
+        ``reps`` has shape ``(..., n_samples, n_latent)``; the output has shape
+        ``(..., n_samples, n_samples)``. Unlike an explicit pairwise-difference tensor, this
+        never materializes ``(..., n_samples, n_samples, n_latent)``.
+        """
         if norm not in ("l2", "l1", "linf"):
             raise ValueError(f"`norm` {norm} not supported")
-
-        def _compute_distance(rep: torch.Tensor):
-            delta_mat = torch.unsqueeze(rep, 0) - torch.unsqueeze(rep, 1)
+        if reps.device.type == "mps":
+            delta_mat = reps.unsqueeze(-2) - reps.unsqueeze(-3)
             if norm == "l2":
-                res = delta_mat**2
-                res = torch.sqrt(res.sum(-1))
-            elif norm == "l1":
-                res = torch.abs(delta_mat).sum(-1)
-            elif norm == "linf":
-                res = torch.abs(delta_mat).max(-1)
-            return res
+                return torch.sqrt((delta_mat**2).sum(-1))
+            if norm == "l1":
+                return torch.abs(delta_mat).sum(-1)
+            return torch.abs(delta_mat).amax(-1)
+        p = {"l2": 2.0, "l1": 1.0, "linf": float("inf")}[norm]
+        # The exact (non matrix-multiplication) mode matches the pairwise-difference formula
+        # to float precision.
+        return torch.cdist(reps, reps, p=p, compute_mode="donot_use_mm_for_euclid_dist")
 
-        if reps.ndim == 3:
-            dists = torch.vmap(_compute_distance)(reps)
-            if return_numpy:
-                dists = dists.detach().cpu().numpy()
-            sample_order = self.sample_order[: reps.shape[1]]
+    def _distances_to_xarray(
+        self, dists: torch.Tensor | npt.NDArray, cell_names: npt.ArrayLike
+    ) -> xr.DataArray:
+        """Wrap per-cell sample distance matrices into a labelled DataArray."""
+        if isinstance(dists, torch.Tensor):
+            dists = dists.detach().cpu().numpy()
+        sample_order = self.sample_order[: dists.shape[-1]]
+        if dists.ndim == 3:
             return xr.DataArray(
                 dists,
                 dims=["cell_name", "sample_x", "sample_y"],
@@ -733,23 +852,30 @@ class MRVI(
                 },
                 name="sample_distances",
             )
-        else:
-            # Case with sampled representations
-            dists = torch.vmap(torch.vmap(_compute_distance))(reps)
-            if return_numpy:
-                dists = np.array(dists.detach().cpu().numpy())
-            sample_order = self.sample_order[: reps.shape[2]]
-            return xr.DataArray(
-                dists,
-                dims=["cell_name", "mc_sample", "sample_x", "sample_y"],
-                coords={
-                    "cell_name": cell_names,
-                    "mc_sample": np.arange(reps.shape[1]),
-                    "sample_x": sample_order,
-                    "sample_y": sample_order,
-                },
-                name="sample_distances",
-            )
+        # Case with sampled representations
+        return xr.DataArray(
+            dists,
+            dims=["cell_name", "mc_sample", "sample_x", "sample_y"],
+            coords={
+                "cell_name": cell_names,
+                "mc_sample": np.arange(dists.shape[1]),
+                "sample_x": sample_order,
+                "sample_y": sample_order,
+            },
+            name="sample_distances",
+        )
+
+    def _compute_distances_from_representations(
+        self,
+        reps: torch.Tensor,
+        cell_names: torch.Tensor,
+        norm: Literal["l2", "l1", "linf"] = "l2",
+        return_numpy: bool = True,
+    ) -> xr.DataArray:
+        dists = self._pairwise_distances(reps, norm=norm)
+        if return_numpy:
+            dists = dists.detach().cpu().numpy()
+        return self._distances_to_xarray(dists, cell_names)
 
     @torch.inference_mode()
     def get_local_sample_representation(
@@ -969,6 +1095,73 @@ class MRVI(
             Independent(Normal(qu_loc, qu_scale), 1),
         )
 
+    @torch.inference_mode()
+    def _get_u_posterior_params(
+        self,
+        adata: AnnData,
+        indices: npt.ArrayLike | None = None,
+        batch_size: int | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        """Mean and scale of ``q(u | x)`` for the requested cells, on the model device."""
+        dataloader = self._make_data_loader(
+            adata=adata, indices=indices, batch_size=batch_size, iter_ndarray=True
+        )
+        locs, scales = [], []
+        for tensors in dataloader:
+            inference_inputs = self.module._get_inference_input(tensors)
+            inference_inputs["use_mean"] = True
+            qu = self.module.inference(**inference_inputs)["qu"]
+            locs.append(qu.loc)
+            scales.append(qu.scale)
+        return torch.cat(locs, dim=0), torch.cat(scales, dim=0)
+
+    @staticmethod
+    @torch.inference_mode()
+    def _aggregated_posterior_log_prob(
+        u: Tensor,
+        comp_loc: Tensor,
+        comp_scale: Tensor,
+        reduction: Literal["logmeanexp", "max"] = "logmeanexp",
+        exclude_self: bool = False,
+    ) -> Tensor:
+        """Score ``u`` under the mixture of diagonal Gaussians ``N(comp_loc_k, comp_scale_k)``.
+
+        Parameters
+        ----------
+        u
+            Query points of shape ``(n_query, n_dim)``.
+        comp_loc
+            Component means of shape ``(n_components, n_dim)``.
+        comp_scale
+            Component scales of shape ``(n_components, n_dim)``.
+        reduction
+            ``"logmeanexp"`` gives the log-density of the uniform mixture, ``"max"`` the largest
+            component log-density.
+        exclude_self
+            Ignore component ``i`` for query ``i`` (requires queries and components to be the
+            same cells, in the same order).
+
+        Returns
+        -------
+        Tensor of shape ``(n_query,)``. Temporaries are bounded by processing the queries in
+        chunks.
+        """
+        n_query, n_comp = u.shape[0], comp_loc.shape[0]
+        chunk = max(_LOG_PROB_CHUNK_ELEMENTS // max(n_comp, 1), 1)
+        out = []
+        for start in range(0, n_query, chunk):
+            log_probs = _component_log_probs(u[start : start + chunk], comp_loc, comp_scale)
+            if exclude_self:
+                rows = torch.arange(log_probs.shape[0], device=log_probs.device)
+                log_probs[rows, rows + start] = -float("inf")
+            if reduction == "logmeanexp":
+                out.append(torch.logsumexp(log_probs, dim=-1) - float(np.log(n_comp)))
+            else:
+                out.append(log_probs.max(dim=-1).values)
+        if not out:
+            return u.new_zeros((0,))
+        return torch.cat(out)
+
     def differential_abundance(
         self,
         adata: AnnData | None = None,
@@ -1030,26 +1223,24 @@ class MRVI(
                         stacklevel=2,
                     )
 
-        us = self.get_latent_representation(
-            adata, use_mean=True, give_z=False, batch_size=batch_size
-        )
+        # One encoder pass gives the posterior of ``u`` for every cell; the aggregated posterior
+        # of a sample is the uniform mixture over the posteriors of its cells.
+        qu_loc, qu_scale = self._get_u_posterior_params(adata, batch_size=batch_size)
 
-        log_probs = []
         unique_samples = adata.obs[self.sample_key].unique()
-        for sample_name in tqdm(unique_samples):
-            ap = self.get_aggregated_posterior(
-                adata=adata, sample=sample_name, batch_size=batch_size
+        sample_values = adata.obs[self.sample_key].to_numpy()
+        log_probs = np.empty((adata.n_obs, len(unique_samples)), dtype=np.float32)
+        for i, sample_name in enumerate(tqdm(unique_samples)):
+            sample_idxs = torch.as_tensor(
+                np.where(sample_values == sample_name)[0], device=qu_loc.device
             )
-            n_splits = max(adata.n_obs // batch_size, 1)
-            log_probs_ = []
-            for u_rep in np.array_split(us, n_splits):
-                if not isinstance(u_rep, torch.Tensor):
-                    u_rep = torch.tensor(u_rep, dtype=torch.float32, device=self.device)
-                log_probs_.append(ap.log_prob(u_rep).detach().cpu().numpy()[..., np.newaxis])
-
-            log_probs.append(np.concatenate(log_probs_, axis=0))  # (n_cells, 1)
-
-        log_probs = np.concatenate(log_probs, 1)
+            log_probs[:, i] = (
+                self._aggregated_posterior_log_prob(
+                    qu_loc, qu_loc[sample_idxs], qu_scale[sample_idxs], reduction="logmeanexp"
+                )
+                .cpu()
+                .numpy()
+            )
 
         coords = {
             "cell_name": adata.obs_names.to_numpy(),
@@ -1188,57 +1379,31 @@ class MRVI(
             Size of the batch to use for computing outlier cell-sample pairs.
         """
         adata = self._validate_anndata(adata)
-        us = self.get_latent_representation(adata, use_mean=True, give_z=False)
-        adata.obsm["U"] = us
+        qu_loc, qu_scale = self._get_u_posterior_params(adata)
+        adata.obsm["U"] = qu_loc.cpu().numpy()
 
         log_probs = []
         threshs = []
         unique_samples = adata.obs[self.sample_key].unique()
+        sample_values = adata.obs[self.sample_key].to_numpy()
         for sample_name in tqdm(unique_samples):
-            sample_idxs = np.where(adata.obs[self.sample_key] == sample_name)[0]
+            sample_idxs = np.where(sample_values == sample_name)[0]
             if subsample_size is not None and sample_idxs.shape[0] > subsample_size:
                 sample_idxs = np.random.choice(sample_idxs, size=subsample_size, replace=False)
-            adata_s = adata[sample_idxs]
+            sample_idxs = torch.as_tensor(sample_idxs, device=qu_loc.device)
+            comp_loc, comp_scale = qu_loc[sample_idxs], qu_scale[sample_idxs]
 
-            ap = self.get_aggregated_posterior(adata=adata, indices=sample_idxs)
-
-            in_max_comp_log_probs = ap.component_distribution.log_prob(
-                torch.unsqueeze(
-                    torch.tensor(adata_s.obsm["U"], dtype=torch.float32, device=self.device),
-                    dim=-2,
-                )
+            # Within-sample scores: best log-probability under any *other* cell of the sample.
+            log_probs_s = self._aggregated_posterior_log_prob(
+                comp_loc, comp_loc, comp_scale, reduction="max", exclude_self=True
             )
-            log_probs_s = rowwise_max_excluding_diagonal(in_max_comp_log_probs)
+            # Scores of every cell under the sample.
+            log_probs_ = self._aggregated_posterior_log_prob(
+                qu_loc, comp_loc, comp_scale, reduction="max"
+            )
 
-            log_probs_ = []
-            n_splits = adata.n_obs // batch_size
-            for u_rep in np.array_split(adata.obsm["U"], n_splits):
-                u_rep_tensor = torch.tensor(
-                    u_rep,
-                    dtype=ap.component_distribution.base_dist.loc.dtype,
-                    device=ap.component_distribution.base_dist.loc.device,
-                )
-
-                expanded_u_rep = u_rep_tensor.unsqueeze(
-                    -2
-                )  # Equivalent to np.expand_dims(..., -2)
-
-                log_probs_.append(
-                    ap.component_distribution.log_prob(
-                        expanded_u_rep  # (n_cells_batch, 1, n_latent_dim)
-                    )
-                    .max(  # (n_cells_batch, n_cells_ap)
-                        axis=1, keepdims=True
-                    )
-                    .values.detach()
-                    .cpu()
-                    .numpy()  # (n_cells_batch, 1)
-                )
-
-            log_probs_ = np.concatenate(log_probs_, axis=0)  # (n_cells, 1)
-
-            threshs.append(np.array(log_probs_s.detach().cpu()))
-            log_probs.append(np.array(log_probs_))
+            threshs.append(log_probs_s.cpu().numpy())
+            log_probs.append(log_probs_.cpu().numpy()[:, None])  # (n_cells, 1)
 
         threshs_all = np.concatenate(threshs)
         global_thresh = np.quantile(threshs_all, q=quantile_threshold)
@@ -1265,6 +1430,7 @@ class MRVI(
         return xr.Dataset(data_vars, coords=coords)
 
     @de_dsp.dedent
+    @torch.inference_mode()
     def differential_expression(
         self,
         adata: AnnData | None = None,
@@ -1356,8 +1522,6 @@ class MRVI(
         * ``"n_samples"``: Number of admissible samples for each cell, if
             ``filter_inadmissible_samples`` is ``True``.
         """
-        from functools import partial
-
         import scipy.linalg
         import torch.distributions as dist
         from scipy.stats import false_discovery_control
@@ -1457,34 +1621,19 @@ class MRVI(
             use_mean: bool,
             mc_samples: int,
         ):
-            def inference_fn(cf):
-                # Must extract "eps" (not "z") to match JAX. Using "z" would cause
-                # eps_mean_ to include z_base, which gets double-counted in the LFC
-                # path since compute_h_from_x_eps adds its own z_base.
-                return self.module.inference(
-                    x, sample_index, cf_sample=cf, mc_samples=mc_samples, use_mean=use_mean
-                )["eps"]
-
-            inference_partial = partial(
-                self.module.inference,
-                x=x,
-                sample_index=sample_index,
+            # Must extract "eps" (not "z") to match JAX. Using "z" would cause
+            # eps_mean_ to include z_base, which gets double-counted in the LFC
+            # path since compute_h_from_x_eps adds its own z_base.
+            # The counterfactual samples are folded into the batch axis, so the encoder
+            # from ``x`` to ``u`` runs once per minibatch and no autograd graph is kept.
+            eps_ = self.module.inference_counterfactual(
+                x,
+                sample_index,
+                cf_sample,
                 mc_samples=mc_samples,
                 use_mean=use_mean,
-            )
-
-            if use_vmap:
-                eps_ = torch.vmap(inference_fn, in_dims=0, out_dims=-2, randomness="different")(
-                    cf_sample
-                )
-            else:
-
-                def per_sample_inference_fn(cf_sample):
-                    return inference_partial(cf_sample=cf_sample)["eps"]
-
-                eps_ = torch.stack(
-                    [per_sample_inference_fn(cf_sample=cf_sample_i) for cf_sample_i in cf_sample]
-                ).permute(1, 2, 0, 3)
+                chunk_size=_counterfactual_chunk_size(use_vmap, x.shape[0], mc_samples),
+            )["eps"]  # (mc_samples, n_cells, n_samples, n_latent)
 
             eps_std = eps_.std(axis=2, keepdims=True)
             eps_mean = eps_.mean(axis=2, keepdims=True)
@@ -1606,9 +1755,7 @@ class MRVI(
             else:
                 indices = np.arange(batch_cursor, batch_cursor + n_cells)
             batch_cursor += n_cells
-            cf_sample = np.broadcast_to(
-                (np.where(sample_mask)[0])[:, None, None], (n_samples_kept, n_cells, 1)
-            )
+            cf_sample = np.where(sample_mask)[0]  # counterfactual sample indices
             inf_inputs = self.module._get_inference_input(
                 tensors,
             )
@@ -1637,10 +1784,9 @@ class MRVI(
                     mc_samples=mc_samples,
                 )
             except RuntimeError as e:
-                if use_vmap:
+                if use_vmap and _is_out_of_memory_error(e):
                     raise RuntimeError("Out of memory. Try setting use_vmap=False.") from e
-                else:
-                    raise e
+                raise
 
             beta.append(np.array(res["beta"].detach().cpu()))
             effect_size.append(np.array(res["effect_size"].detach().cpu()))
@@ -1764,7 +1910,13 @@ class MRVI(
         sample_info = self.sample_info.iloc[sample_mask]
         for sample_cov_key in tqdm(sample_cov_keys):
             cov = sample_info[sample_cov_key]
-            if (cov.dtype == str) or (cov.dtype == "category"):
+            is_categorical = isinstance(cov.dtype, pd.CategoricalDtype)
+            is_string = not is_categorical and pd.api.types.is_string_dtype(cov)
+            if is_string:
+                # Plain string columns (``object`` or pandas string dtype) are categorical
+                # covariates as well.
+                cov = cov.astype("category")
+            if is_categorical or is_string:
                 cov = cov.cat.remove_unused_categories()
                 cov = get_dummies(cov, drop_first=True)
                 cov_names = np.array([f"{sample_cov_key}_{col}" for col in cov.columns])

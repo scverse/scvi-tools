@@ -148,7 +148,7 @@ class AUTOZI(VAEMixin, UnsupervisedTrainingMixin, RNASeqMixin, BaseModelClass):
             library_log_vars=library_log_vars,
             **model_kwargs,
         )
-        self.model_summary_string = (
+        self._model_summary_string = (
             f"AutoZI Model with the following params: \nn_hidden: {n_hidden}, "
             f"n_latent: {n_latent}, n_layers: {n_layers}, dropout_rate: {dropout_rate}, "
             f"dispersion: {dispersion}, latent_distribution: {latent_distribution}, "

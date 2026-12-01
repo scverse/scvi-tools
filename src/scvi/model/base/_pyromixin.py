@@ -495,7 +495,6 @@ class PyroSampleMixin:
         -------
         dictionary {variable_name: [array with samples in 0 dimension]}
         """
-        samples = {}
         results = {}
 
         if summary_fun is None:
@@ -529,6 +528,37 @@ class PyroSampleMixin:
             dl = input_dl
         # sample local parameters
         i = 0
+        # posterior samples of the local variables, one dictionary per minibatch
+        pending = []
+
+        def _concatenate_pending():
+            """Concatenate the minibatches collected so far along the observation plate."""
+            samples_ = {}
+            for k in pending[0].keys():
+                # samples are stacked on axis 0, in front of the dimensions of a single sample
+                plate_dim = obs_plate_sites[k]
+                axis = plate_dim if plate_dim < 0 else plate_dim + 1
+                samples_[k] = (
+                    np.concatenate([batch_samples[k] for batch_samples in pending], axis=axis)
+                    if len(pending) > 1
+                    else pending[0][k]
+                )
+            return samples_
+
+        def _update_results():
+            """Summarize the minibatches collected so far and append them to the results."""
+            samples_ = _concatenate_pending()
+            for k in samples_.keys():
+                if k in results.keys():
+                    results[k] = {
+                        v: np.concatenate(
+                            [results[k][v], fun(samples_[k], axis=0)], axis=obs_plate_sites[k]
+                        )
+                        for v, fun in summary_fun.items()
+                    }
+                else:
+                    results[k] = {v: fun(samples_[k], axis=0) for v, fun in summary_fun.items()}
+            pending.clear()
 
         for tensor_dict in track(
             dl,
@@ -559,48 +589,14 @@ class PyroSampleMixin:
                 sample_kwargs_obs_plate["show_progress"] = False
             if not sample_kwargs_obs_plate["return_sites"]:  # Nothing to sample.
                 break
-            samples_ = self._get_posterior_samples(args, kwargs, **sample_kwargs_obs_plate)
-            if samples == {}:
-                samples = samples_
-            else:
-                samples_ = self._get_posterior_samples(args, kwargs, **sample_kwargs_obs_plate)
-
-                samples = {
-                    k: np.array(
-                        [
-                            np.concatenate(
-                                [samples[k][j], samples_[k][j]],
-                                axis=obs_plate_sites[k],
-                            )
-                            for j in range(len(samples[k]))  # for each sample (in 0 dimension
-                        ]
-                    )
-                    for k in samples.keys()  # for each variable
-                }
+            # one set of posterior samples per minibatch; minibatches are concatenated once, when
+            # they are summarized, instead of re-concatenating all previous minibatches each time
+            pending.append(self._get_posterior_samples(args, kwargs, **sample_kwargs_obs_plate))
             i += 1
             if summary_frequency is not None and i % summary_frequency == 0:
-                for k in samples.keys():
-                    if k in results.keys():
-                        results[k] = {
-                            v: np.concatenate(
-                                [results[k][v], fun(samples[k], axis=0)], axis=obs_plate_sites[k]
-                            )
-                            for v, fun in summary_fun.items()
-                        }
-                    else:
-                        results[k] = {v: fun(samples[k], axis=0) for v, fun in summary_fun.items()}
-                samples = {}
-        if samples:
-            for k in samples.keys():
-                if k in results.keys():
-                    results[k] = {
-                        v: np.concatenate(
-                            [results[k][v], fun(samples[k], axis=0)], axis=obs_plate_sites[k]
-                        )
-                        for v, fun in summary_fun.items()
-                    }
-                else:
-                    results[k] = {v: fun(samples[k], axis=0) for v, fun in summary_fun.items()}
+                _update_results()
+        if pending:
+            _update_results()
 
         # sample global parameters
         valid_sites = self._get_valid_sites(args, kwargs, return_observed=return_observed)

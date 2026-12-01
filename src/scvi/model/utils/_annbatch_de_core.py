@@ -7,6 +7,9 @@ import pandas as pd
 import torch
 
 from scvi.model.base._differential import (
+    _cast_scalar_like,
+    _legacy_change_dtype,
+    _restore_dtype,
     describe_continuous_distrib,
     estimate_delta,
     estimate_pseudocounts_offset,
@@ -241,8 +244,11 @@ def _annbatch_bayes_factors_from_samples(
         raise ValueError(
             "change_fn should take exactly three parameters as inputs; m1_domain_fn one parameter."
         )
+    # compute in the precision of the samples, a NumPy float64 scalar would upcast them
+    legacy_dtype = _legacy_change_dtype(scales_1, pseudocounts)
+    pseudocounts_ = _cast_scalar_like(pseudocounts, scales_1)
     try:
-        change_distribution = change_fn_(scales_1, scales_2, pseudocounts)
+        change_distribution = change_fn_(scales_1, scales_2, pseudocounts_)
         is_de_plus, is_de_minus = m1_domain_fn_(change_distribution)
         delta_ = (
             estimate_delta(lfc_means=change_distribution.mean(axis=0)) if delta is None else delta
@@ -258,11 +264,12 @@ def _annbatch_bayes_factors_from_samples(
     proba_m2 = np.mean(is_de_minus, axis=0)
     proba_de = proba_m1 + proba_m2 if test_mode == "two" else np.maximum(proba_m1, proba_m2)
     change_distribution_props = describe_continuous_distrib(
-        samples=change_fn_(scales_1, scales_2, 1e-3 * pseudocounts),
+        samples=change_fn_(scales_1, scales_2, 1e-3 * pseudocounts_),
         credible_intervals_levels=cred_interval_lvls,
     )
     change_distribution_props = {
-        "lfc_" + key: val for (key, val) in change_distribution_props.items()
+        "lfc_" + key: _restore_dtype(val, legacy_dtype)
+        for (key, val) in change_distribution_props.items()
     }
     return {
         "proba_de": proba_de,
