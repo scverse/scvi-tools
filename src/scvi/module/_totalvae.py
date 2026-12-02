@@ -705,8 +705,11 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         kl_div_back_pro_full = kl(
             Normal(py_["back_alpha"], py_["back_beta"]), inference_outputs["back_mean_prior"]
         )
-        # scalar parameters: nothing to create on the host and copy to the device each step
-        lkl_back_pro_full = -torch.distributions.LogNormal(0.0, 1.0).log_prob(per_batch_efficiency)
+        # scalar parameters on the efficiency's device and dtype; nothing copied from the host
+        zero = per_batch_efficiency.new_zeros(())
+        lkl_back_pro_full = -torch.distributions.LogNormal(zero, zero + 1.0).log_prob(
+            per_batch_efficiency
+        )
         lkl_protein_expressed = -1e-3 * torch.distributions.Bernoulli(
             logits=py_["mixing"]
         ).log_prob(torch.ones_like(py_["mixing"]))
