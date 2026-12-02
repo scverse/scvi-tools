@@ -51,7 +51,7 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   back to {func}`scipy.cluster.hierarchy.linkage`, which gives the same clustering up to the order
   of tied merges; `fastcluster` is still used when it is installed. {pr}`4124`.
 - {meth}`scvi.hub.HubModel.read_mudata` now reads the `.h5mu` file with
-  {func}`mudata.read_h5mu`; it used {func}`anndata.read_h5ad` and failed.
+  {func}`mudata.read_h5mu`; it used `anndata.read_h5ad` and failed.
 - {meth}`scvi.model.MULTIVI.setup_anndata`, deprecated since 1.4, raises a `NotImplementedError`
   pointing to {meth}`scvi.model.MULTIVI.setup_mudata` instead of warning and registering nothing.
 

@@ -17,7 +17,7 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
-from ._utils import ParamReprMixin, _mps_supports_lgamma_on_noncontiguous, _needs_cpu_detour
+from ._utils import _mps_supports_lgamma_on_noncontiguous, _needs_cpu_detour, _param_repr
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -316,7 +316,7 @@ def _gamma(theta: torch.Tensor, mu: torch.Tensor, on_mps: bool = False) -> Gamma
     return Gamma(concentration=concentration, rate=rate)
 
 
-class Poisson(ParamReprMixin, PoissonTorch):
+class Poisson(PoissonTorch):
     """Poisson distribution.
 
     Parameters
@@ -331,6 +331,8 @@ class Poisson(ParamReprMixin, PoissonTorch):
         normalization expression levels.
 
     """
+
+    __repr__ = _param_repr
 
     def __init__(
         self,
@@ -350,7 +352,7 @@ class Poisson(ParamReprMixin, PoissonTorch):
             raise ValueError(f"normalized key {key} not recognized")
 
 
-class NegativeBinomial(ParamReprMixin, Distribution):
+class NegativeBinomial(Distribution):
     r"""Negative binomial distribution.
 
     One of the following parameterizations must be provided:
@@ -382,6 +384,8 @@ class NegativeBinomial(ParamReprMixin, Distribution):
     validate_args
         Raise ValueError if arguments do not match constraints
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "mu": optional_constraint(constraints.greater_than_eq(0)),
@@ -594,7 +598,7 @@ class ZeroInflatedNegativeBinomial(NegativeBinomial):
         )
 
 
-class NegativeBinomialMixture(ParamReprMixin, Distribution):
+class NegativeBinomialMixture(Distribution):
     """Negative binomial mixture distribution.
 
     See :class:`~scvi.distributions.NegativeBinomial` for further description
@@ -615,6 +619,8 @@ class NegativeBinomialMixture(ParamReprMixin, Distribution):
     validate_args
         Raise ValueError if arguments do not match constraints
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "mu1": constraints.greater_than_eq(0),

@@ -4,13 +4,13 @@ from typing import TYPE_CHECKING
 
 from torch.distributions import Normal as NormalTorch
 
-from ._utils import ParamReprMixin
+from ._utils import _param_repr
 
 if TYPE_CHECKING:
     import torch
 
 
-class Normal(ParamReprMixin, NormalTorch):
+class Normal(NormalTorch):
     """Normal distribution.
 
     Parameters
@@ -27,6 +27,8 @@ class Normal(ParamReprMixin, NormalTorch):
         normalization expression levels.
 
     """
+
+    __repr__ = _param_repr
 
     def __init__(
         self,

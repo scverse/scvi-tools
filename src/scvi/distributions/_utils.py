@@ -9,24 +9,23 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-class ParamReprMixin:
-    """Mixin giving a distribution a ``__repr__`` listing its parameters.
+def _param_repr(self) -> str:
+    """``__repr__`` for distributions listing their parameters.
 
     Scalar parameters are shown by value, tensors by size; parameters that are ``None``
-    are omitted.
+    are omitted. Assigned as ``__repr__`` (not inherited) so it does not appear among the
+    documented base classes.
     """
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
+    param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
+    args_string = ", ".join(
+        [
+            f"{p}: "
+            f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
+            for p in param_names
+            if self.__dict__[p] is not None
+        ]
+    )
+    return self.__class__.__name__ + "(" + args_string + ")"
 
 
 @cache

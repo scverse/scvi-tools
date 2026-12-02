@@ -15,10 +15,10 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
-from ._utils import ParamReprMixin
+from ._utils import _param_repr
 
 
-class Log1pNormal(ParamReprMixin, Distribution):
+class Log1pNormal(Distribution):
     r"""Log1p-Normal distribution.
 
     Distribution where log(X + 1) follows a Normal distribution.
@@ -50,6 +50,8 @@ class Log1pNormal(ParamReprMixin, Distribution):
     validate_args
         Raise ValueError if arguments do not match constraints.
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "mu": optional_constraint(constraints.real),
@@ -133,7 +135,7 @@ class Log1pNormal(ParamReprMixin, Distribution):
             raise ValueError(f"normalized key {key} not recognized")
 
 
-class ZeroInflatedLogNormal(ParamReprMixin, LogNormal):
+class ZeroInflatedLogNormal(LogNormal):
     r"""Zero-inflated log-normal distribution.
 
     A mixture distribution of a point mass at zero and a log-normal distribution.
@@ -174,6 +176,8 @@ class ZeroInflatedLogNormal(ParamReprMixin, LogNormal):
     validate_args
         Raise ValueError if arguments do not match constraints.
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "loc": optional_constraint(constraints.real),

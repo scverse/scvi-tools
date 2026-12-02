@@ -15,10 +15,10 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
-from ._utils import ParamReprMixin, _needs_cpu_detour
+from ._utils import _needs_cpu_detour, _param_repr
 
 
-class ZeroInflatedGamma(ParamReprMixin, Gamma):
+class ZeroInflatedGamma(Gamma):
     r"""Zero-inflated Gamma distribution.
 
     A mixture distribution of a point mass at zero and a Gamma distribution.
@@ -57,6 +57,8 @@ class ZeroInflatedGamma(ParamReprMixin, Gamma):
     validate_args
         Raise ValueError if arguments do not match constraints.
     """
+
+    __repr__ = _param_repr
 
     # Note: scale is intentionally not in arg_constraints because it's optional
     arg_constraints = {

@@ -5,7 +5,7 @@ from torch.distributions import constraints
 from torch.distributions.utils import broadcast_all
 
 from ._constraints import open_interval, optional_constraint
-from ._utils import ParamReprMixin, _needs_cpu_detour
+from ._utils import _needs_cpu_detour, _param_repr
 
 
 def _binomial_probe(count: torch.Tensor) -> torch.Tensor:
@@ -13,7 +13,7 @@ def _binomial_probe(count: torch.Tensor) -> torch.Tensor:
     return torch.binomial(count, torch.full_like(count, 0.5))
 
 
-class BetaBinomial(ParamReprMixin, BetaBinomialDistribution):
+class BetaBinomial(BetaBinomialDistribution):
     r"""Beta binomial distribution.
 
     One of the following parameterizations must be provided:
@@ -62,6 +62,8 @@ class BetaBinomial(ParamReprMixin, BetaBinomialDistribution):
     This is not allowed (``alpha`` and ``beta`` must be strictly greater than 0), so we clamp these
     values to be greater than a small constant ``eps``.
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "total_count": constraints.nonnegative_integer,
