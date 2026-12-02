@@ -269,15 +269,27 @@ def test_prep_scvi_hub_model(save_path: str) -> HubModel:
     prep_scvi_hub_model(save_path)
 
 
-def test_hub_model_read_mudata(save_path: str):
+def test_hub_model_read_mudata(save_path: str, monkeypatch):
     import mudata
+    import mudata._core.io as mudata_io
 
     hub_model = prep_scvi_no_anndata_hub_model(save_path)
     hub_model.read_mudata()
     assert hub_model._adata is None
 
+    # mudata < 0.4 passes anndata >= 0.13's ``layers[None]`` (backing X) to write_elem;
+    # drop it, as scvi.autotune._experiment._write_mudata_compat does
+    write_elem = mudata_io.write_elem
+
+    def write_elem_without_none_layer(store, k, elem, **kwargs):
+        if k == "layers" and isinstance(elem, dict) and None in elem:
+            elem = {key: val for key, val in elem.items() if key is not None}
+        return write_elem(store, k, elem, **kwargs)
+
+    monkeypatch.setattr(mudata_io, "write_elem", write_elem_without_none_layer)
     mdata = mudata.MuData({"rna": synthetic_iid()})
     mdata.write_h5mu(hub_model._mudata_path)
+    monkeypatch.undo()
     hub_model.read_mudata()
     assert isinstance(hub_model._adata, mudata.MuData)
     assert hub_model._adata.mod_names == ["rna"]
