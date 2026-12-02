@@ -274,7 +274,7 @@ class VampPrior(Prior):
             cat_list = cat_list[:-1]
 
         if len(cat_list) > 1:
-            self.pseudoinputs_["batch_index"], self.pseudoinputs["cat_covs"] = (
+            self.pseudoinputs["batch_index"], self.pseudoinputs["cat_covs"] = (
                 cat_list[0],
                 cat_list[1:],
             )
