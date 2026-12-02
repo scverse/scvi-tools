@@ -25,7 +25,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-from scvi import settings
+from scvi import REGISTRY_KEYS, settings
+from scvi.model._utils import _get_batch_code_from_category
 from scvi.model.base._de_core import (
     _de_core,
 )
@@ -61,6 +62,7 @@ class BSSeqMixin:
         return_mean: bool = True,
         return_numpy: bool | None = None,
         context: str | None = None,
+        transform_batch: Sequence[Number | str] | Number | str | None = None,
         **importance_weighting_kwargs,
     ) -> (np.ndarray | pd.DataFrame) | dict[str, np.ndarray | pd.DataFrame]:
         r"""Returns the normalized (decoded) methylation.
@@ -94,6 +96,13 @@ class BSSeqMixin:
             If not `None`, returns normalized methylation levels for the specified
             methylation context. Otherwise, a dictionary with contexts as keys and normalized
             methylation levels as values is returned.
+        transform_batch
+            Batch to condition the decoder on; the encoder always sees the observed batch.
+            If transform_batch is:
+
+            - None, then real observed batch is used.
+            - int or str, then batch transform_batch is used.
+            - list of int or str, then the decoded methylation is averaged over these batches.
         importance_weighting_kwargs
             Has no effect. Passing any emits a ``FutureWarning``; they will no longer be accepted
             from scvi-tools 1.6.
@@ -114,6 +123,9 @@ class BSSeqMixin:
         """
         _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs)
         mdata = self._validate_anndata(mdata)
+        transform_batch = _get_batch_code_from_category(
+            self.get_anndata_manager(mdata, required=True), transform_batch
+        )
 
         if context is not None and context not in self.contexts:
             raise ValueError(
@@ -143,17 +155,22 @@ class BSSeqMixin:
         exprs = defaultdict(list)
 
         for tensors in scdl:
-            inference_kwargs = {"n_samples": n_samples}
-            inference_outputs, generative_outputs = self.module.forward(
-                tensors=tensors,
-                inference_kwargs=inference_kwargs,
-                generative_kwargs={},
-                compute_loss=False,
+            inference_outputs = self.module.inference(
+                **self.module._get_inference_input(tensors), n_samples=n_samples
             )
+            generative_inputs = self.module._get_generative_input(tensors, inference_outputs)
+            per_batch = defaultdict(list)
+            for batch in transform_batch:
+                if batch is not None:
+                    generative_inputs["batch_index"] = torch.full_like(
+                        tensors[REGISTRY_KEYS.BATCH_KEY], batch
+                    )
+                generative_outputs = self.module.generative(**generative_inputs)
+                for ctxt in self.contexts:
+                    per_batch[ctxt].append(generative_outputs["px_mu"][ctxt][..., region_mask])
 
             for ctxt in self.contexts:
-                exp_ = generative_outputs["px_mu"][ctxt]
-                exp_ = exp_[..., region_mask]
+                exp_ = torch.stack(per_batch[ctxt]).mean(0)
                 exprs[ctxt].append(exp_.cpu())
 
         cell_axis = 1 if n_samples > 1 else 0
@@ -257,8 +274,8 @@ class BSSeqMixin:
         of shape (n_samples_overall, n_regions).
         """
         _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs)
-        # ``transform_batch`` and ``weights`` are accepted for the differential methylation
-        # interface but are not used by ``get_normalized_methylation``.
+        # ``weights`` is accepted for the differential methylation interface; only uniform
+        # weighting is implemented.
         exprs = self.get_normalized_methylation(
             mdata=mdata,
             indices=indices,
@@ -268,6 +285,7 @@ class BSSeqMixin:
             batch_size=batch_size,
             return_mean=return_mean,
             return_numpy=return_numpy,
+            transform_batch=transform_batch,
         )
         return exprs[context]
 
