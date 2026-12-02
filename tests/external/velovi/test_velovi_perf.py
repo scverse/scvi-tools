@@ -219,3 +219,16 @@ def test_permutation_scores_match_previous_algorithm(model):
     pd.testing.assert_index_equal(dyn.index, ref.index)
     pd.testing.assert_index_equal(dyn.columns, ref.columns)
     np.testing.assert_allclose(dyn.values, ref.values, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("time_statistic", ["mean", "max"])
+def test_latent_time_keeps_sample_axis(model, time_statistic):
+    # several posterior samples and minibatches: samples must not be flattened into cells
+    n_cells, n_genes = model.adata.n_obs, model.adata.n_vars
+    mean = model.get_latent_time(n_samples=3, batch_size=64, time_statistic=time_statistic)
+    assert isinstance(mean, pd.DataFrame)
+    assert mean.shape == (n_cells, n_genes)
+    samples = model.get_latent_time(
+        n_samples=3, batch_size=64, time_statistic=time_statistic, return_mean=False
+    )
+    assert samples.shape == (3, n_cells, n_genes)
