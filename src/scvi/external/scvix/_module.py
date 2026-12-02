@@ -306,7 +306,11 @@ class VAEX(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
                 n_latent=n_latent,
             )
         elif prior == "mog_celltype":
-            self.prior = MogPrior(n_components=n_labels, n_latent=n_latent, celltype_bias=True)
+            if self.n_labels < 2:
+                raise ValueError("`prior='mog_celltype'` requires `labels_key` in `setup_anndata`.")
+            self.prior = MogPrior(
+                n_components=n_labels - 1, n_latent=n_latent, celltype_bias=True
+            )
         else:
             raise ValueError("`prior` must be one of 'gaussian', 'vamp', 'mog', 'mog_celltype'.")
 
@@ -654,14 +658,15 @@ class VAEX(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
 
         if self.n_labels > 1:
             logits = self.classifier(inference_outputs[MODULE_KEYS.Z_KEY])
-            classification_loss_ = torch.nn.functional.cross_entropy(
-                logits, y.ravel(), reduction="none"
-            )
-            mask = y != self.n_labels
-            classification_loss = classification_ratio * torch.masked_select(
-                classification_loss_, mask
-            ).mean(0)
-            loss += torch.mean(classification_loss)
+            y_flat = y.ravel().long()
+            labeled = y_flat != self.n_labels - 1
+            if labeled.any():
+                classification_loss = classification_ratio * torch.nn.functional.cross_entropy(
+                    logits[labeled], y_flat[labeled]
+                )
+            else:  # minibatch without labeled cells
+                classification_loss = logits.new_zeros(())
+            loss += classification_loss
 
             return LossOutput(
                 loss=loss,

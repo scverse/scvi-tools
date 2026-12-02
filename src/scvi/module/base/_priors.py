@@ -113,12 +113,12 @@ class MogPrior(Prior):
             Cell-type labels. By default None. Required if using cell-type bias.
         """
         if self.celltype_bias:
-            logits_input = torch.where(
-                y < self.n_labels,
-                torch.nn.functional.one_hot(y.ravel(), num_classes=self.n_labels),
-                torch.zeros(y.shape[0], self.n_labels, device=y.device),
-            )
-            prior_logits = self.prior_logits + 10 * logits_input
+            y = y.ravel().long()
+            has_component = y < self.n_labels
+            logits_input = torch.nn.functional.one_hot(
+                torch.where(has_component, y, torch.zeros_like(y)), num_classes=self.n_labels
+            ) * has_component.unsqueeze(-1)
+            prior_logits = self.prior_logits + 10 * logits_input.to(self.prior_logits.dtype)
             prior_means = self.prior_means.expand(y.shape[0], -1, -1)
         else:
             prior_logits = self.prior_logits
