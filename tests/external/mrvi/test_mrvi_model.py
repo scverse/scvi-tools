@@ -341,6 +341,15 @@ def adata_stratifications():
     return adata
 
 
+def _assert_valid_distance_matrices(mats: np.ndarray):
+    """Distance matrices must be exactly symmetric with a zero diagonal (scipy squareform)."""
+    from scipy.spatial.distance import squareform
+
+    for mat in mats:
+        assert np.array_equal(mat, mat.T)
+        squareform(mat)
+
+
 def test_MRVI_stratifications(adata_stratifications: AnnData, save_path: str):
     MRVI.setup_anndata(
         adata_stratifications,
@@ -355,10 +364,10 @@ def test_MRVI_stratifications(adata_stratifications: AnnData, save_path: str):
     assert cell_dists.shape == (adata_stratifications.shape[0], 15, 15)
     ct_dists = dists["labels"]
     assert ct_dists.shape == (3, 15, 15)
-    assert np.allclose(ct_dists[0].values, ct_dists[0].values.T, atol=1e-6)
+    _assert_valid_distance_matrices(ct_dists.values)
     ct_dists = dists["label_2"]
     assert ct_dists.shape == (2, 15, 15)
-    assert np.allclose(ct_dists[0].values, ct_dists[0].values.T, atol=1e-6)
+    _assert_valid_distance_matrices(ct_dists.values)
 
     adata_stratifications_sub = adata_stratifications[
         adata_stratifications.obs["labels"] == "label_0"
@@ -368,7 +377,7 @@ def test_MRVI_stratifications(adata_stratifications: AnnData, save_path: str):
     )
     assert sub_dists["cell"].shape == (adata_stratifications_sub.shape[0], 15, 15)
     assert sub_dists["labels"].shape == (1, 15, 15)
-    assert np.allclose(sub_dists["labels"][0].values, sub_dists["labels"][0].values.T, atol=1e-6)
+    _assert_valid_distance_matrices(sub_dists["labels"].values)
 
     model_path = os.path.join(save_path, "mrvi_model")
     model.save(model_path, save_anndata=False, overwrite=True)

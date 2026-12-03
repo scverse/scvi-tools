@@ -750,6 +750,9 @@ class MRVI(
                 if r.input == "sampled_distances":
                     dims = ["mc_sample", *dims]
                     coords = {"mc_sample": np.arange(sums.shape[1]), **coords}
+                # index_add_ on CUDA accumulates in a nondeterministic order, so [i, j] and
+                # [j, i] can drift apart in the last bits; restore exact symmetry.
+                sums = 0.5 * (sums + np.swapaxes(sums, -1, -2))
             for i, cat in enumerate(uniques):
                 if device_seen[r.name][i]:
                     grouped_data_arrs[r.name][cat] = xr.DataArray(
@@ -831,7 +834,13 @@ class MRVI(
         p = {"l2": 2.0, "l1": 1.0, "linf": float("inf")}[norm]
         # The exact (non matrix-multiplication) mode matches the pairwise-difference formula
         # to float precision.
-        return torch.cdist(reps, reps, p=p, compute_mode="donot_use_mm_for_euclid_dist")
+        dists = torch.cdist(reps, reps, p=p, compute_mode="donot_use_mm_for_euclid_dist")
+        # cdist on CUDA does not guarantee d[i, j] == d[j, i] bit-for-bit; restore exact
+        # symmetry (and a zero diagonal) so downstream consumers such as
+        # scipy.spatial.distance.squareform accept the matrices.
+        dists = 0.5 * (dists + dists.transpose(-1, -2))
+        dists.diagonal(dim1=-2, dim2=-1).zero_()
+        return dists
 
     def _distances_to_xarray(
         self, dists: torch.Tensor | npt.NDArray, cell_names: npt.ArrayLike
