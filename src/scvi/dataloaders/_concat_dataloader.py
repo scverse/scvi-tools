@@ -88,7 +88,9 @@ class ConcatDataLoader(DataLoader):
             )
         lens = [len(dl) for dl in self.dataloaders]
         self.largest_dl = self.dataloaders[np.argmax(lens)]
-        self.data_loader_kwargs.pop("drop_dataset_tail", None)
+        # AnnDataLoader-only options; torch's DataLoader does not accept them
+        for key in ("drop_dataset_tail", "chunk_size", "preload_nchunks"):
+            self.data_loader_kwargs.pop(key, None)
         super().__init__(self.largest_dl, **self.data_loader_kwargs)
 
     def __len__(self):

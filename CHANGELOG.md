@@ -9,12 +9,43 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 
 #### Added
 
+- Add `chunk_size` and `preload_nchunks` to {class}`scvi.dataloaders.AnnDataLoader` (also
+  through `datasplitter_kwargs` in `train`): shuffles contiguous chunks instead of single
+  observations, which speeds up training on {class}`~anndata.AnnData` objects backed on disk.
+  Experimental and off by default {pr}`4138`.
+- Add `batch_size` to {class}`scvi.criticism.PosteriorPredictiveCheck`; it defaults to
+  `scvi.settings.batch_size` instead of a fixed 32 {pr}`4138`.
+- Add `transform_batch` to {meth}`scvi.external.METHYLVI.get_normalized_methylation` {pr}`4138`.
 - Add `method="quantile_minmax"` to `scvi.external.cytovi.scale`, an outlier-robust
   alternative to min–max scaling that maps each feature's `1 - quantile` and `quantile` quantiles
   to 0 and 1, with optional clipping to `[0, 1]` via `clip_quantile`, {pr}`4115`.
 
 #### Changed
 
+- Faster training with lower memory use, with the same training history up to float32 rounding:
+  ELBO terms are accumulated on the device and logged once per epoch when `on_step=False`
+  (default) instead of every step; {class}`~scvi.distributions.ZeroInflatedNegativeBinomial` and
+  {class}`~scvi.distributions.NegativeBinomialMixture` validate the sample only with
+  `validate_args=True`, as {class}`~scvi.distributions.NegativeBinomial` already did; the negative
+  binomial log-likelihoods take fewer passes over memory and compute `lgamma(theta)` before
+  broadcasting; and `compile=True` no longer breaks the graph in `VAE.loss` {pr}`4138`.
+- Faster downstream methods with lower peak memory: posterior samples are averaged on the device
+  and written into a preallocated output in `get_normalized_expression` and
+  `get_likelihood_parameters`; the encoder runs once per minibatch for a list of
+  `transform_batch`; differential expression subsamples cells before decoding when weights are
+  uniform, and computes raw count statistics in one pass; `posterior_predictive_sample` and
+  {class}`scvi.criticism.PosteriorPredictiveCheck` build and reduce sparse arrays directly; and
+  `get_marginal_ll` evaluates several Monte Carlo samples per pass on CUDA for
+  {class}`scvi.model.SCVI` and {class}`scvi.model.LinearSCVI`. Seeded results of these methods
+  change, with the same distribution {pr}`4138`.
+- Faster data loading: non-CSR sparse matrices are converted to CSR once instead of being sliced
+  every minibatch, covariate data frames are converted to arrays once, the semi-supervised loader
+  groups labels in one pass and no longer keeps every labelled minibatch in memory, and
+  {func}`scvi.data.poisson_gene_selection` uses the closed form of its zero-enrichment probability
+  instead of Monte Carlo sampling, so its result is now deterministic {pr}`4138`.
+- Faster, lower-memory {class}`scvi.external.MRVI` (distances, differential expression and
+  abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
+  {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, FAQ),
   Reference (API, models) and Project, with a new citation page.
@@ -24,6 +55,25 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 
 #### Fixed
 
+- {meth}`scvi.model.TOTALVI.get_normalized_expression` applied `library_size` once per transform
+  batch instead of once {pr}`4138`.
+- `get_marginal_ll` with `return_mean=True` now weights each minibatch by its size {pr}`4138`.
+- {class}`scvi.criticism.PosteriorPredictiveCheck`: `calibration_error` used the first model's
+  quantiles for every model, and `coefficient_of_variation` overwrote the stored samples
+  {pr}`4138`.
+- {class}`scvi.external.MRVI`: sampled and normalised sample distances, and the `use_vmap=False`
+  sampled path, failed; any `RuntimeError` was reported as out of memory; string-typed covariates
+  failed in the design matrix; `get_outlier_cell_sample_pairs` failed on small data; and the
+  expired JAX deprecation warning was removed {pr}`4138`.
+- {meth}`scvi.external.METHYLVI.get_specific_normalized_methylation` ignored `transform_batch`, so
+  batch correction in differential methylation had no effect {pr}`4138`.
+- {class}`scvi.external.VELOVI.get_directional_uncertainty` failed with `gene_list`, and
+  {meth}`scvi.external.ContrastiveVI.get_specific_normalized_expression` failed with
+  `adata=None` {pr}`4138`.
+- The {class}`scvi.model.AUTOZI` summary was never shown, and `scvi.module.base.VampPrior.get_prior`
+  failed with more than one categorical covariate {pr}`4138`.
+- `AnnTorchDataset` silently reused the previous key's data for an unsupported data type; it now
+  raises {pr}`4138`.
 - Fix float32 loss of precision in the gradient of the negative binomial log-likelihood with respect
   to `mu` in `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb` (and hence
   {class}`scvi.distributions.NegativeBinomial`,
@@ -51,25 +101,26 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   back to {func}`scipy.cluster.hierarchy.linkage`, which gives the same clustering up to the order
   of tied merges; `fastcluster` is still used when it is installed. {pr}`4124`.
 - {meth}`scvi.hub.HubModel.read_mudata` now reads the `.h5mu` file with
-  {func}`mudata.read_h5mu`; it used `anndata.read_h5ad` and failed.
+  {func}`mudata.read_h5mu`; it used `anndata.read_h5ad` and failed {pr}`4138`.
 - {meth}`scvi.model.MULTIVI.setup_anndata`, deprecated since 1.4, raises a `NotImplementedError`
-  pointing to {meth}`scvi.model.MULTIVI.setup_mudata` instead of warning and registering nothing.
+  pointing to {meth}`scvi.model.MULTIVI.setup_mudata` instead of warning and registering nothing
+  {pr}`4138`.
 
 #### Deprecated
 
 - `scvi.module.base.Prior`, `GaussianPrior`, `MogPrior` and `VampPrior` are not used by any model
-  and emit a `DeprecationWarning` on instantiation; they will be removed in 1.6.
+  and emit a `DeprecationWarning` on instantiation; they will be removed in 1.6 {pr}`4138`.
 - The `log_fn` argument of `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb`, the
   `pseudocount` argument of `scvi.external.cytovi._utils.clip_lfc_factory`, and the
   `**importance_weighting_kwargs` of {meth}`scvi.external.METHYLVI.get_normalized_methylation` and
   `get_specific_normalized_methylation` never had an effect. Passing them now emits a
-  `FutureWarning`; they will be removed in 1.6.
+  `FutureWarning`; they will be removed in 1.6 {pr}`4138`.
 
 #### Removed
 
 - `TOTALVAE.get_sample_dispersion`, which could not run, and unused private helpers, constants
   (`METRIC_KEYS.TRAINING_KEY`, `VALIDATION_KEY`, `AUROC_KEY`, `TRUE_LABELS_KEY`, `LOGITS_KEY`) and
-  test artifacts.
+  test artifacts {pr}`4138`.
 
 ### 1.5.2 (2026-10-28)
 

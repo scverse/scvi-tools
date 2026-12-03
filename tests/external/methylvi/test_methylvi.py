@@ -154,3 +154,38 @@ def test_methylvi_transform_batch():
         context="mod1", transform_batch="batch_1", return_numpy=True
     )
     np.testing.assert_allclose(specific, transformed, rtol=1e-5)
+
+
+def test_methylvi_transform_batch_none_uses_observed_batch():
+    import numpy as np
+    import torch
+
+    adata1 = synthetic_iid()
+    adata1.layers["mc"] = adata1.X
+    adata1.layers["cov"] = adata1.layers["mc"] + 10
+    adata2 = synthetic_iid()
+    adata2.layers["mc"] = adata2.X
+    adata2.layers["cov"] = adata2.layers["mc"] + 10
+    mdata = MuData({"mod1": adata1, "mod2": adata2})
+    METHYLVI.setup_mudata(
+        mdata,
+        mc_layer="mc",
+        cov_layer="cov",
+        methylation_contexts=["mod1", "mod2"],
+        batch_key="batch",
+        modalities={"batch_key": "mod1"},
+    )
+    vae = METHYLVI(mdata)
+    vae.train(1)
+    vae.module.eval()
+
+    def norm(transform_batch):
+        torch.manual_seed(0)
+        return vae.get_normalized_methylation(
+            context="mod1", return_numpy=True, transform_batch=transform_batch
+        )
+
+    # a None entry decodes with the observed batch, whatever comes before it
+    expected = (norm("batch_1") + norm(None)) / 2
+    np.testing.assert_allclose(norm(["batch_1", None]), expected, rtol=1e-5)
+    np.testing.assert_allclose(norm([None, "batch_1"]), expected, rtol=1e-5)

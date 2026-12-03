@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from scvi import REGISTRY_KEYS, settings
+from scvi import settings
 from scvi.model._utils import _get_batch_code_from_category
 from scvi.model.base._de_core import (
     _de_core,
@@ -159,12 +159,12 @@ class BSSeqMixin:
                 **self.module._get_inference_input(tensors), n_samples=n_samples
             )
             generative_inputs = self.module._get_generative_input(tensors, inference_outputs)
+            observed_batch = generative_inputs["batch_index"]
             per_batch = defaultdict(list)
             for batch in transform_batch:
-                if batch is not None:
-                    generative_inputs["batch_index"] = torch.full_like(
-                        tensors[REGISTRY_KEYS.BATCH_KEY], batch
-                    )
+                generative_inputs["batch_index"] = (
+                    observed_batch if batch is None else torch.full_like(observed_batch, batch)
+                )
                 generative_outputs = self.module.generative(**generative_inputs)
                 for ctxt in self.contexts:
                     per_batch[ctxt].append(generative_outputs["px_mu"][ctxt][..., region_mask])

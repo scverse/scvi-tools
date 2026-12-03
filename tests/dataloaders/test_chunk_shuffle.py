@@ -240,3 +240,21 @@ def test_chunk_shuffle_datasplitter_and_training(save_path):
     assert np.isfinite(model.history["elbo_train"].to_numpy().astype(float)).all()
     assert model.get_latent_representation().shape == (N_OBS, 5)
     adata.file.close()
+
+
+def test_chunk_shuffle_semisupervised_training():
+    # SemiSupervisedDataLoader wraps AnnDataLoaders in a ConcatDataLoader, which must not
+    # forward the AnnDataLoader-only options to torch's DataLoader
+    adata = _make_adata()
+    adata.X[:, 0] = 1.0
+    adata.obs["labels"] = np.random.default_rng(0).choice(["x", "y", "unknown"], size=N_OBS)
+    scvi.model.SCANVI.setup_anndata(
+        adata, batch_key="batch", labels_key="labels", unlabeled_category="unknown"
+    )
+    model = scvi.model.SCANVI(adata, n_latent=5)
+    model.train(
+        max_epochs=1,
+        batch_size=64,
+        datasplitter_kwargs={"chunk_size": 32, "preload_nchunks": 4},
+    )
+    assert len(model.history["elbo_train"]) == 1
