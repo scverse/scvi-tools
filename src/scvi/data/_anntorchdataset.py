@@ -24,6 +24,15 @@ logger = logging.getLogger(__name__)
 SparseDataset = (CSRDataset, CSCDataset)
 
 
+def _is_dask_array(data) -> bool:
+    """Whether ``data`` is a :class:`dask.array.Array`, without requiring dask."""
+    if not is_package_installed("dask"):
+        return False
+    import dask.array as da
+
+    return isinstance(data, da.Array)
+
+
 class AnnTorchDataset(Dataset):
     """Extension of :class:`~torch.utils.data.Dataset` for :class:`~anndata.AnnData` objects.
 
@@ -94,6 +103,9 @@ class AnnTorchDataset(Dataset):
                 raise KeyError(f"{key} not found in the data registry.")
 
         self._keys_and_dtypes = keys_to_dtypes
+        # The data cache is built for a specific set of keys and dtypes.
+        self.__dict__.pop("_data", None)
+        self.__dict__.pop("_sparse_formats", None)
 
     @property
     def data(self):
@@ -102,11 +114,33 @@ class AnnTorchDataset(Dataset):
         First time this is accessed, data is fetched from the underlying
         :class:`~anndata.AnnData` object. Subsequent accesses will return the
         cached dictionary.
+
+        Notes
+        -----
+        Two conversions are applied once when the cache is built, so that they are not paid on
+        every minibatch. Neither modifies the registered :class:`~anndata.AnnData` object:
+
+        * In-memory sparse data that is not CSR (e.g., CSC) is converted to CSR. Selecting rows
+          out of a CSC matrix scans all of its non-zero entries for every minibatch.
+        * :class:`~pandas.DataFrame` fields (e.g., extra covariates stored in ``.obsm``) are
+          converted to C-contiguous :class:`~numpy.ndarray` with the requested dtype.
+
+        The cache is rebuilt when :attr:`keys_and_dtypes` is reassigned.
         """
         if not hasattr(self, "_data"):
-            self._data = {
-                key: self.adata_manager.get_from_registry(key) for key in self.keys_and_dtypes
-            }
+            sparse_formats = {}
+            data = {}
+            for key, dtype in self.keys_and_dtypes.items():
+                value = self.adata_manager.get_from_registry(key)
+                if isinstance(value, pd.DataFrame):
+                    value = np.ascontiguousarray(value.to_numpy().astype(dtype, copy=False))
+                elif issparse(value):
+                    sparse_formats[key] = value.format
+                    if value.format != "csr":
+                        value = value.tocsr()
+                data[key] = value
+            self._sparse_formats = sparse_formats
+            self._data = data
         return self._data
 
     def __len__(self):
@@ -135,7 +169,6 @@ class AnnTorchDataset(Dataset):
             indexes = np.sort(indexes)
 
         data_map = {}
-        sliced_data = None
 
         for key, dtype in self.keys_and_dtypes.items():
             data = self.data[key]
@@ -147,6 +180,10 @@ class AnnTorchDataset(Dataset):
             elif issparse(data) or isinstance(data, SparseDataset):
                 sliced_data = data[indexes].astype(dtype, copy=False)
                 if self.load_sparse_tensor:
+                    if self._sparse_formats.get(key) == "csc":
+                        # ``data`` was converted to CSR for fast row access; hand back the
+                        # layout of the registered data.
+                        sliced_data = sliced_data.tocsc()
                     sliced_data = scipy_to_torch_sparse(sliced_data)
                 else:
                     sliced_data = sliced_data.toarray()
@@ -156,11 +193,8 @@ class AnnTorchDataset(Dataset):
                 # used to record the type data minification
                 # TODO: Adata manager should have a list of which fields it will load
                 continue
-            elif is_package_installed("dask"):
-                import dask.array as da
-
-                if isinstance(data, da.Array):
-                    sliced_data = data[indexes].compute()
+            elif _is_dask_array(data):
+                sliced_data = data[indexes].compute()
             else:
                 raise TypeError(f"{key} is not a supported type")
 

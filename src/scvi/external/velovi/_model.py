@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
-from joblib import Parallel, delayed
 from scipy.stats import ttest_ind
 
 from scvi import settings
@@ -23,12 +22,16 @@ from scvi.train._config import merge_kwargs
 from scvi.utils._docstrings import devices_dsp, setup_anndata_dsp
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
     from typing import Literal
 
     from anndata import AnnData
 
 logger = logging.getLogger(__name__)
+
+# Upper bound on the number of elements of the ``(n_posterior_samples * n_cells, n_genes, 4)``
+# mixture tensors decoded in one pass when drawing several posterior samples per minibatch.
+_POSTERIOR_SAMPLE_MAX_ELEMENTS = 2**23
 
 
 def _softplus_inverse(x: np.ndarray) -> np.ndarray:
@@ -205,6 +208,53 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         )
         return runner()
 
+    def _iter_posterior_samples(
+        self,
+        tensors: dict[str, torch.Tensor],
+        n_samples: int,
+        generative_kwargs: dict | None = None,
+    ) -> Iterator[tuple[dict, dict, int]]:
+        """Posterior samples of the generative outputs for one minibatch.
+
+        The encoder runs once per minibatch. The ``n_samples`` latent draws are decoded in
+        chunks of ``k`` draws that are folded into the batch axis, i.e. every tensor in the
+        yielded generative outputs has ``k * n_cells`` rows ordered sample-major
+        (row ``i_sample * n_cells + i_cell``).
+
+        Yields
+        ------
+        Tuples of ``(inference_outputs, generative_outputs, k)``.
+        """
+        if n_samples == 1:
+            inference_outputs, generative_outputs = self.module.forward(
+                tensors=tensors,
+                compute_loss=False,
+                generative_kwargs=generative_kwargs,
+            )
+            yield inference_outputs, generative_outputs, 1
+            return
+
+        inference_inputs = self.module._get_inference_input(tensors)
+        inference_outputs = self.module.inference(**inference_inputs, n_samples=n_samples)
+        z = inference_outputs["z"]  # (n_samples, n_cells, n_latent)
+        n_cells = z.shape[1]
+        n_genes = self.module.n_input
+        chunk_size = max(_POSTERIOR_SAMPLE_MAX_ELEMENTS // max(n_cells * n_genes * 4, 1), 1)
+        for start in range(0, n_samples, chunk_size):
+            z_chunk = z[start : start + chunk_size]
+            k = z_chunk.shape[0]
+            chunk_inference_outputs = {**inference_outputs, "z": z_chunk.reshape(k * n_cells, -1)}
+            generative_inputs = self.module._get_generative_input(tensors, chunk_inference_outputs)
+            generative_outputs = self.module.generative(
+                **generative_inputs, **(generative_kwargs or {})
+            )
+            yield chunk_inference_outputs, generative_outputs, k
+
+    @staticmethod
+    def _split_samples(output: torch.Tensor, k: int) -> np.ndarray:
+        """``(k * n_cells, ...)`` tensor to a ``(k, n_cells, ...)`` NumPy array."""
+        return output.cpu().numpy().reshape(k, -1, *output.shape[1:])
+
     @torch.inference_mode()
     def get_state_assignment(
         self,
@@ -274,17 +324,12 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         states = []
         for tensors in scdl:
             minibatch_samples = []
-            for _ in range(n_samples):
-                _, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                )
+            for _, generative_outputs, k in self._iter_posterior_samples(tensors, n_samples):
                 output = generative_outputs["px_pi"]
                 output = output[..., gene_mask, :]
-                output = output.cpu().numpy()
-                minibatch_samples.append(output)
+                minibatch_samples.append(self._split_samples(output, k))
             # samples by cells by genes by four
-            states.append(np.stack(minibatch_samples, axis=0))
+            states.append(np.concatenate(minibatch_samples, axis=0))
             if return_mean:
                 states[-1] = np.mean(states[-1], axis=0)
 
@@ -385,16 +430,11 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         times = []
         for tensors in scdl:
             minibatch_samples = []
-            for _ in range(n_samples):
-                _, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                )
+            for _, generative_outputs, k in self._iter_posterior_samples(tensors, n_samples):
                 pi = generative_outputs["px_pi"]
                 ind_prob = pi[..., 0]
                 steady_prob = pi[..., 1]
                 rep_prob = pi[..., 2]
-                # rep_steady_prob = pi[..., 3]
                 switch_time = F.softplus(self.module.switch_time_unconstr)
 
                 ind_time = generative_outputs["px_rho"] * switch_time
@@ -423,10 +463,9 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
                     output = (t * max_prob_mask).sum(dim=-1)
 
                 output = output[..., gene_mask]
-                output = output.cpu().numpy()
-                minibatch_samples.append(output)
-            # samples by cells by genes by four
-            times.append(np.stack(minibatch_samples, axis=0))
+                minibatch_samples.append(self._split_samples(output, k))
+            # samples by cells by genes
+            times.append(np.concatenate(minibatch_samples, axis=0))
             if return_mean:
                 times[-1] = np.mean(times[-1], axis=0)
 
@@ -444,6 +483,94 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             )
         else:
             return times
+
+    def _iter_velocity_minibatches(
+        self,
+        scdl,
+        n_samples: int,
+        velo_statistic: str,
+        velo_mode: Literal["spliced", "unspliced"],
+        gene_mask,
+    ) -> Iterator[tuple[dict[str, torch.Tensor], torch.Tensor]]:
+        """Yield ``(tensors, velocity)`` for every minibatch of ``scdl``.
+
+        ``velocity`` has shape ``(n_samples, n_cells_minibatch, n_genes)`` and stays on the
+        model device.
+        """
+        for tensors in scdl:
+            minibatch_samples = []
+            for inference_outputs, generative_outputs, k in self._iter_posterior_samples(
+                tensors, n_samples
+            ):
+                pi = generative_outputs["px_pi"]
+                alpha = inference_outputs["alpha"]
+                alpha_1 = inference_outputs["alpha_1"]
+                lambda_alpha = inference_outputs["lambda_alpha"]
+                beta = inference_outputs["beta"]
+                gamma = inference_outputs["gamma"]
+                tau = generative_outputs["px_tau"]
+                rho = generative_outputs["px_rho"]
+
+                ind_prob = pi[..., 0]
+                steady_prob = pi[..., 1]
+                rep_prob = pi[..., 2]
+                switch_time = F.softplus(self.module.switch_time_unconstr)
+
+                ind_time = switch_time * rho
+                u_0, s_0 = self.module._get_induction_unspliced_spliced(
+                    alpha, alpha_1, lambda_alpha, beta, gamma, switch_time
+                )
+                rep_time = (self.module.t_max - switch_time) * tau
+                mean_u_rep, mean_s_rep = self.module._get_repression_unspliced_spliced(
+                    u_0,
+                    s_0,
+                    beta,
+                    gamma,
+                    rep_time,
+                )
+                if velo_mode == "spliced":
+                    velo_rep = beta * mean_u_rep - gamma * mean_s_rep
+                else:
+                    velo_rep = -beta * mean_u_rep
+                mean_u_ind, mean_s_ind = self.module._get_induction_unspliced_spliced(
+                    alpha, alpha_1, lambda_alpha, beta, gamma, ind_time
+                )
+                if velo_mode == "spliced":
+                    velo_ind = beta * mean_u_ind - gamma * mean_s_ind
+                else:
+                    transcription_rate = alpha_1 - (alpha_1 - alpha) * torch.exp(
+                        -lambda_alpha * ind_time
+                    )
+                    velo_ind = transcription_rate - beta * mean_u_ind
+
+                # Steady states contribute zero velocity in both ``velo_mode``s (the two former
+                # branches were identical). Analytical alternatives, disabled upstream:
+                #   spliced:   velo_steady = beta * u_0 - gamma * s_0
+                #   unspliced: velo_steady = alpha - beta * u_0
+                velo_steady = torch.zeros_like(velo_ind)
+
+                # expectation
+                if velo_statistic == "mean":
+                    output = ind_prob * velo_ind + rep_prob * velo_rep + steady_prob * velo_steady
+                # maximum
+                else:
+                    v = torch.stack(
+                        [
+                            velo_ind,
+                            velo_steady.expand(velo_ind.shape),
+                            velo_rep,
+                            torch.zeros_like(velo_rep),
+                        ],
+                        dim=2,
+                    )
+                    max_prob = torch.amax(pi, dim=-1)
+                    max_prob = torch.stack([max_prob] * 4, dim=2)
+                    max_prob_mask = pi.ge(max_prob)
+                    output = (v * max_prob_mask).sum(dim=-1)
+
+                output = output[..., gene_mask]
+                minibatch_samples.append(output.reshape(k, -1, output.shape[-1]))
+            yield tensors, torch.cat(minibatch_samples, dim=0)
 
     @torch.inference_mode()
     def get_velocity(
@@ -526,85 +653,11 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             indices = np.arange(adata.n_obs)
 
         velos = []
-        for tensors in scdl:
-            minibatch_samples = []
-            for _ in range(n_samples):
-                inference_outputs, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                )
-                pi = generative_outputs["px_pi"]
-                alpha = inference_outputs["alpha"]
-                alpha_1 = inference_outputs["alpha_1"]
-                lambda_alpha = inference_outputs["lambda_alpha"]
-                beta = inference_outputs["beta"]
-                gamma = inference_outputs["gamma"]
-                tau = generative_outputs["px_tau"]
-                rho = generative_outputs["px_rho"]
-
-                ind_prob = pi[..., 0]
-                steady_prob = pi[..., 1]
-                rep_prob = pi[..., 2]
-                switch_time = F.softplus(self.module.switch_time_unconstr)
-
-                ind_time = switch_time * rho
-                u_0, s_0 = self.module._get_induction_unspliced_spliced(
-                    alpha, alpha_1, lambda_alpha, beta, gamma, switch_time
-                )
-                rep_time = (self.module.t_max - switch_time) * tau
-                mean_u_rep, mean_s_rep = self.module._get_repression_unspliced_spliced(
-                    u_0,
-                    s_0,
-                    beta,
-                    gamma,
-                    rep_time,
-                )
-                if velo_mode == "spliced":
-                    velo_rep = beta * mean_u_rep - gamma * mean_s_rep
-                else:
-                    velo_rep = -beta * mean_u_rep
-                mean_u_ind, mean_s_ind = self.module._get_induction_unspliced_spliced(
-                    alpha, alpha_1, lambda_alpha, beta, gamma, ind_time
-                )
-                if velo_mode == "spliced":
-                    velo_ind = beta * mean_u_ind - gamma * mean_s_ind
-                else:
-                    transcription_rate = alpha_1 - (alpha_1 - alpha) * torch.exp(
-                        -lambda_alpha * ind_time
-                    )
-                    velo_ind = transcription_rate - beta * mean_u_ind
-
-                if velo_mode == "spliced":
-                    # velo_steady = beta * u_0 - gamma * s_0
-                    velo_steady = torch.zeros_like(velo_ind)
-                else:
-                    # velo_steady = alpha - beta * u_0
-                    velo_steady = torch.zeros_like(velo_ind)
-
-                # expectation
-                if velo_statistic == "mean":
-                    output = ind_prob * velo_ind + rep_prob * velo_rep + steady_prob * velo_steady
-                # maximum
-                else:
-                    v = torch.stack(
-                        [
-                            velo_ind,
-                            velo_steady.expand(velo_ind.shape),
-                            velo_rep,
-                            torch.zeros_like(velo_rep),
-                        ],
-                        dim=2,
-                    )
-                    max_prob = torch.amax(pi, dim=-1)
-                    max_prob = torch.stack([max_prob] * 4, dim=2)
-                    max_prob_mask = pi.ge(max_prob)
-                    output = (v * max_prob_mask).sum(dim=-1)
-
-                output = output[..., gene_mask]
-                output = output.cpu().numpy()
-                minibatch_samples.append(output)
+        for _, velo in self._iter_velocity_minibatches(
+            scdl, n_samples, velo_statistic, velo_mode, gene_mask
+        ):
             # samples by cells by genes
-            velos.append(np.stack(minibatch_samples, axis=0))
+            velos.append(velo.cpu().numpy())
             if return_mean:
                 # mean over samples axis
                 velos[-1] = np.mean(velos[-1], axis=0)
@@ -698,56 +751,22 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         for tensors in scdl:
             minibatch_samples_s = []
             minibatch_samples_u = []
-            for _ in range(n_samples):
-                inference_outputs, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                    generative_kwargs={"latent_dim": restrict_to_latent_dim},
-                )
-
-                gamma = inference_outputs["gamma"]
-                beta = inference_outputs["beta"]
-                alpha = inference_outputs["alpha"]
-                alpha_1 = inference_outputs["alpha_1"]
-                lambda_alpha = inference_outputs["lambda_alpha"]
-                px_pi = generative_outputs["px_pi"]
-                scale = generative_outputs["scale"]
-                px_rho = generative_outputs["px_rho"]
-                px_tau = generative_outputs["px_tau"]
-
-                (
-                    mixture_dist_s,
-                    mixture_dist_u,
-                    _,
-                ) = self.module.get_px(
-                    px_pi,
-                    px_rho,
-                    px_tau,
-                    scale,
-                    gamma,
-                    beta,
-                    alpha,
-                    alpha_1,
-                    lambda_alpha,
-                )
-                fit_s = mixture_dist_s.mean
-                fit_u = mixture_dist_u.mean
-
-                fit_s = fit_s[..., gene_mask]
-                fit_s = fit_s.cpu().numpy()
-                fit_u = fit_u[..., gene_mask]
-                fit_u = fit_u.cpu().numpy()
-
-                minibatch_samples_s.append(fit_s)
-                minibatch_samples_u.append(fit_u)
+            for _, generative_outputs, k in self._iter_posterior_samples(
+                tensors, n_samples, generative_kwargs={"latent_dim": restrict_to_latent_dim}
+            ):
+                # ``generative`` already evaluates ``get_px`` with the same arguments.
+                fit_s = generative_outputs["mixture_dist_s"].mean[..., gene_mask]
+                fit_u = generative_outputs["mixture_dist_u"].mean[..., gene_mask]
+                minibatch_samples_s.append(self._split_samples(fit_s, k))
+                minibatch_samples_u.append(self._split_samples(fit_u, k))
 
             # samples by cells by genes
-            fits_s.append(np.stack(minibatch_samples_s, axis=0))
+            fits_s.append(np.concatenate(minibatch_samples_s, axis=0))
             if return_mean:
                 # mean over samples axis
                 fits_s[-1] = np.mean(fits_s[-1], axis=0)
             # samples by cells by genes
-            fits_u.append(np.stack(minibatch_samples_u, axis=0))
+            fits_u.append(np.concatenate(minibatch_samples_u, axis=0))
             if return_mean:
                 # mean over samples axis
                 fits_u[-1] = np.mean(fits_u[-1], axis=0)
@@ -851,48 +870,20 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         rls = []
         for tensors in scdl:
             minibatch_samples = []
-            for _ in range(n_samples):
-                inference_outputs, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    compute_loss=False,
-                )
-                spliced = tensors[VELOVI_REGISTRY_KEYS.X_KEY]
-                unspliced = tensors[VELOVI_REGISTRY_KEYS.U_KEY]
-
-                gamma = inference_outputs["gamma"]
-                beta = inference_outputs["beta"]
-                alpha = inference_outputs["alpha"]
-                alpha_1 = inference_outputs["alpha_1"]
-                lambda_alpha = inference_outputs["lambda_alpha"]
-                px_pi = generative_outputs["px_pi"]
-                scale = generative_outputs["scale"]
-                px_rho = generative_outputs["px_rho"]
-                px_tau = generative_outputs["px_tau"]
-
-                (
-                    mixture_dist_s,
-                    mixture_dist_u,
-                    _,
-                ) = self.module.get_px(
-                    px_pi,
-                    px_rho,
-                    px_tau,
-                    scale,
-                    gamma,
-                    beta,
-                    alpha,
-                    alpha_1,
-                    lambda_alpha,
-                )
-                device = gamma.device
-                reconst_loss_s = -mixture_dist_s.log_prob(spliced.to(device))
-                reconst_loss_u = -mixture_dist_u.log_prob(unspliced.to(device))
+            spliced = tensors[VELOVI_REGISTRY_KEYS.X_KEY]
+            unspliced = tensors[VELOVI_REGISTRY_KEYS.U_KEY]
+            for _, generative_outputs, k in self._iter_posterior_samples(tensors, n_samples):
+                # ``generative`` already evaluates ``get_px`` with the same arguments.
+                mixture_dist_s = generative_outputs["mixture_dist_s"]
+                mixture_dist_u = generative_outputs["mixture_dist_u"]
+                device = generative_outputs["px_pi"].device
+                reconst_loss_s = -mixture_dist_s.log_prob(spliced.to(device).repeat(k, 1))
+                reconst_loss_u = -mixture_dist_u.log_prob(unspliced.to(device).repeat(k, 1))
                 output = -(reconst_loss_s + reconst_loss_u)
                 output = output[..., gene_mask]
-                output = output.cpu().numpy()
-                minibatch_samples.append(output)
-            # samples by cells by genes by four
-            rls.append(np.stack(minibatch_samples, axis=0))
+                minibatch_samples.append(self._split_samples(output, k))
+            # samples by cells by genes
+            rls.append(np.concatenate(minibatch_samples, axis=0))
             if return_mean:
                 rls[-1] = np.mean(rls[-1], axis=0)
 
@@ -952,6 +943,7 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         adata_manager.register_fields(adata, **kwargs)
         cls.register_manager(adata_manager)
 
+    @torch.inference_mode()
     def get_directional_uncertainty(
         self,
         adata: AnnData | None = None,
@@ -973,8 +965,8 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         gene_list
             List of genes to use. If ``None``, uses all genes.
         n_jobs
-            Number of parallel jobs for cosine similarity computation.
-            ``-1`` uses all available cores.
+            Unused. Kept for backwards compatibility; the statistics are now computed with
+            vectorized tensor operations, minibatch by minibatch, on the model device.
 
         Returns
         -------
@@ -982,14 +974,29 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         """
         adata = self._validate_anndata(adata)
 
-        logger.info("Sampling from model...")
-        velocities_all = self.get_velocity(
-            n_samples=n_samples, return_mean=False, gene_list=gene_list
-        )  # (n_samples, n_cells, n_genes)
+        # As before, velocities are sampled for the AnnData the model was set up with (the
+        # equivalent of ``self.get_velocity(n_samples=n_samples, return_mean=False,
+        # gene_list=gene_list)``), but statistics are computed per minibatch on the model
+        # device instead of materializing all (n_samples, n_cells, n_genes) velocities on the
+        # host.
+        model_adata = self._validate_anndata(None)
+        scdl = self._make_data_loader(adata=model_adata)
+        if gene_list is None:
+            gene_mask = slice(None)
+        else:
+            gene_mask = [gene in gene_list for gene in model_adata.var_names]
 
-        df, cosine_sims = _compute_directional_statistics_tensor(
-            tensor=velocities_all, n_jobs=n_jobs, n_cells=adata.n_obs
-        )
+        logger.info("Sampling from model and computing the uncertainties...")
+        stats = []
+        for tensors, velo in self._iter_velocity_minibatches(
+            scdl, n_samples, velo_statistic="mean", velo_mode="spliced", gene_mask=gene_mask
+        ):
+            # clip to minus spliced value, as ``get_velocity(clip=True)``
+            spliced = tensors[VELOVI_REGISTRY_KEYS.X_KEY].to(velo.device)[..., gene_mask]
+            velo = torch.maximum(velo, -spliced.to(velo.dtype))
+            stats.append({k: v.cpu() for k, v in _directional_statistics(velo).items()})
+
+        df, cosine_sims = _directional_statistics_to_frame(stats, n_cells=adata.n_obs)
         df.index = adata.obs_names
 
         return df, cosine_sims
@@ -1017,10 +1024,12 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         if labels_key not in adata.obs:
             raise ValueError(f"{labels_key} not found in adata.obs")
 
-        # shuffle spliced then unspliced
-        bdata = self._shuffle_layer_celltype(adata_manager, labels_key, VELOVI_REGISTRY_KEYS.X_KEY)
-        bdata_manager = self.get_anndata_manager(bdata)
-        bdata = self._shuffle_layer_celltype(bdata_manager, labels_key, VELOVI_REGISTRY_KEYS.U_KEY)
+        # shuffle spliced then unspliced (a single copy of the AnnData)
+        bdata = self._shuffle_layer_celltype(
+            adata_manager,
+            labels_key,
+            (VELOVI_REGISTRY_KEYS.X_KEY, VELOVI_REGISTRY_KEYS.U_KEY),
+        )
         bdata_manager = self.get_anndata_manager(bdata)
 
         ms_ = adata_manager.get_from_registry(VELOVI_REGISTRY_KEYS.X_KEY)
@@ -1045,20 +1054,30 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             data=np.zeros((adata.shape[1], len(celltypes))),
         )
         N = 200
+        labels = adata.obs[labels_key].to_numpy()
+        error_p = np.asarray(root_squared_error_p)
+        error = np.asarray(root_squared_error)
         for ct in celltypes:
-            for g in adata.var_names.tolist():
-                x = root_squared_error_p[g][adata.obs[labels_key] == ct]
-                y = root_squared_error[g][adata.obs[labels_key] == ct]
-                ratio = ttest_ind(x[:N], y[:N])[0]
-                dynamical_df.loc[g, ct] = ratio
+            mask = labels == ct
+            # one t-test per gene, vectorized over genes
+            dynamical_df.loc[:, ct] = ttest_ind(error_p[mask][:N], error[mask][:N], axis=0)[0]
 
         return dynamical_df, bdata
 
     def _shuffle_layer_celltype(
-        self, adata_manager: AnnDataManager, labels_key: str, registry_key: str
+        self,
+        adata_manager: AnnDataManager,
+        labels_key: str,
+        registry_key: str | Sequence[str],
     ) -> AnnData:
-        """Shuffle cells within cell types for each gene."""
+        """Shuffle cells within cell types for each gene.
+
+        ``registry_key`` may be a sequence of keys; they are shuffled one after the other on a
+        single copy of the AnnData (same random stream as shuffling them on successive copies).
+        """
         from scvi.data._constants import _SCVI_UUID_KEY
+
+        registry_keys = [registry_key] if isinstance(registry_key, str) else list(registry_key)
 
         bdata = adata_manager.adata.copy()
         labels = bdata.obs[labels_key]
@@ -1066,59 +1085,94 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         self._validate_anndata(bdata)
         bdata_manager = self.get_anndata_manager(bdata)
 
-        # get registry info to later set data back in bdata
-        # in a way that doesn't require actual knowledge of location
-        unspliced = bdata_manager.get_from_registry(registry_key)
-        u_registry = bdata_manager.data_registry[registry_key]
-        attr_name = u_registry.attr_name
-        attr_key = u_registry.attr_key
+        for key in registry_keys:
+            # get registry info to later set data back in bdata
+            # in a way that doesn't require actual knowledge of location
+            unspliced = bdata_manager.get_from_registry(key)
+            u_registry = bdata_manager.data_registry[key]
+            attr_name = u_registry.attr_name
+            attr_key = u_registry.attr_key
 
-        for lab in np.unique(labels):
-            mask = np.asarray(labels == lab)
-            unspliced_ct = unspliced[mask].copy()
-            unspliced_ct = np.apply_along_axis(np.random.permutation, axis=0, arr=unspliced_ct)
-            unspliced[mask] = unspliced_ct
-        # e.g., if using adata.X
-        if attr_key is None:
-            setattr(bdata, attr_name, unspliced)
-        # e.g., if using a layer
-        elif attr_key is not None:
-            attribute = getattr(bdata, attr_name)
-            attribute[attr_key] = unspliced
-            setattr(bdata, attr_name, attribute)
+            for lab in np.unique(labels):
+                mask = np.asarray(labels == lab)
+                unspliced_ct = unspliced[mask].copy()
+                unspliced_ct = np.apply_along_axis(np.random.permutation, axis=0, arr=unspliced_ct)
+                unspliced[mask] = unspliced_ct
+            # e.g., if using adata.X
+            if attr_key is None:
+                setattr(bdata, attr_name, unspliced)
+            # e.g., if using a layer
+            elif attr_key is not None:
+                attribute = getattr(bdata, attr_name)
+                attribute[attr_key] = unspliced
+                setattr(bdata, attr_name, attribute)
 
         return bdata
 
 
-def _compute_directional_statistics_tensor(
-    tensor: np.ndarray, n_jobs: int, n_cells: int
-) -> pd.DataFrame:
-    df = pd.DataFrame(index=np.arange(n_cells))
-    df["directional_variance"] = np.nan
-    df["directional_difference"] = np.nan
-    df["directional_cosine_sim_variance"] = np.nan
-    df["directional_cosine_sim_difference"] = np.nan
-    df["directional_cosine_sim_mean"] = np.nan
-    logger.info("Computing the uncertainties...")
-    results = Parallel(n_jobs=n_jobs, verbose=3)(
-        delayed(_directional_statistics_per_cell)(tensor[:, cell_index, :])
-        for cell_index in range(n_cells)
-    )
-    # cells by samples
-    cosine_sims = np.stack([results[i][0] for i in range(n_cells)])
-    df.loc[:, "directional_cosine_sim_variance"] = [results[i][1] for i in range(n_cells)]
-    df.loc[:, "directional_cosine_sim_difference"] = [results[i][2] for i in range(n_cells)]
-    df.loc[:, "directional_variance"] = [results[i][3] for i in range(n_cells)]
-    df.loc[:, "directional_difference"] = [results[i][4] for i in range(n_cells)]
-    df.loc[:, "directional_cosine_sim_mean"] = [results[i][5] for i in range(n_cells)]
+def _directional_statistics(velocities: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Directional statistics of posterior velocity samples, vectorized over cells.
 
+    Parameters
+    ----------
+    velocities
+        Tensor of shape ``(n_samples, n_cells, n_genes)``.
+
+    Returns
+    -------
+    Dictionary of tensors: ``"cosine_sims"`` of shape ``(n_cells, n_samples)``, and per-cell
+    ``"directional_cosine_sim_variance"``, ``"directional_cosine_sim_difference"``,
+    ``"directional_variance"``, ``"directional_difference"`` and
+    ``"directional_cosine_sim_mean"`` (each of shape ``(n_cells,)``). Same definitions as
+    :func:`_directional_statistics_per_cell`.
+    """
+
+    def _centered_unit(v: torch.Tensor) -> torch.Tensor:
+        v = v - v.mean(dim=-1, keepdim=True)
+        return v / torch.linalg.vector_norm(v, dim=-1, keepdim=True)
+
+    mean_velocity = _centered_unit(velocities.mean(dim=0))  # (n_cells, n_genes)
+    samples = _centered_unit(velocities)  # (n_samples, n_cells, n_genes)
+    cosine_sims = (samples * mean_velocity).sum(-1).clamp(-1.0, 1.0).T  # (n_cells, n_samples)
+    angles = torch.arccos(cosine_sims)
+
+    def _spread(x: torch.Tensor) -> torch.Tensor:
+        q = torch.quantile(x, torch.tensor([0.05, 0.95], dtype=x.dtype, device=x.device), dim=1)
+        return q[1] - q[0]
+
+    return {
+        "cosine_sims": cosine_sims,
+        "directional_cosine_sim_variance": cosine_sims.var(dim=1, unbiased=False),
+        "directional_cosine_sim_difference": _spread(cosine_sims),
+        "directional_variance": angles.var(dim=1, unbiased=False),
+        "directional_difference": _spread(angles),
+        "directional_cosine_sim_mean": cosine_sims.mean(dim=1),
+    }
+
+
+def _directional_statistics_to_frame(
+    stats: list[dict[str, torch.Tensor]], n_cells: int
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """Concatenate per-minibatch :func:`_directional_statistics` outputs."""
+    columns = [
+        "directional_variance",
+        "directional_difference",
+        "directional_cosine_sim_variance",
+        "directional_cosine_sim_difference",
+        "directional_cosine_sim_mean",
+    ]
+    df = pd.DataFrame(index=np.arange(n_cells))
+    for col in columns:
+        df[col] = np.concatenate([st[col].numpy() for st in stats]).astype(np.float64)
+    # cells by samples
+    cosine_sims = np.concatenate([st["cosine_sims"].numpy() for st in stats], axis=0)
     return df, cosine_sims
 
 
 def _directional_statistics_per_cell(
     tensor: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Internal function for parallelization.
+    """Directional statistics of one cell (reference implementation, not used internally).
 
     Parameters
     ----------

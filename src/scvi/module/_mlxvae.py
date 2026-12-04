@@ -248,7 +248,6 @@ class MlxVAE(nn.Module):
         **kwargs
             Additional keyword arguments (e.g., pyro_param_store for Pyro models).
         """
-        pass
 
     def _get_inference_input(self, tensors: dict[str, mx.array]) -> dict[str, mx.array]:
         """Get input for the inference model."""

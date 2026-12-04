@@ -17,7 +17,7 @@ from torch.distributions.utils import (
 from scvi import settings
 
 from ._constraints import optional_constraint
-from ._utils import _mps_supports_lgamma_on_noncontiguous, _needs_cpu_detour
+from ._utils import _mps_supports_lgamma_on_noncontiguous, _needs_cpu_detour, _param_repr
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,6 +45,35 @@ def _lgamma_fn(on_mps: bool) -> Callable[[torch.Tensor], torch.Tensor]:
     return torch.lgamma
 
 
+def _collapse_expanded(tensor: torch.Tensor, *others: torch.Tensor) -> torch.Tensor:
+    """Undo a broadcast ``expand`` so elementwise work runs once per distinct value.
+
+    A dimension with stride 0 holds the same memory at every index, so keeping a single slice
+    along it loses nothing, and the result still broadcasts against the full-size operands to
+    exactly the values the expanded tensor would give. This matters for the inverse dispersion:
+    a per-gene ``theta`` reaches the likelihood expanded to ``(n_cells, n_genes)``, and
+    ``lgamma(theta)`` (with its ``digamma`` backward) would otherwise be evaluated per cell.
+
+    ``others`` are the operands ``tensor`` is combined with. The collapse is skipped if they
+    would not broadcast the result back to its original shape.
+    """
+    if tensor.dim() == 0:
+        return tensor
+    index = tuple(
+        slice(0, 1) if (stride == 0 and size > 1) else slice(None)
+        for stride, size in zip(tensor.stride(), tensor.shape, strict=True)
+    )
+    if all(i == slice(None) for i in index):
+        return tensor
+    collapsed = tensor[index]
+    other_shapes = [o.shape for o in others]
+    if torch.broadcast_shapes(collapsed.shape, *other_shapes) != torch.broadcast_shapes(
+        tensor.shape, *other_shapes
+    ):
+        return tensor
+    return collapsed
+
+
 def _log_nb_rates(
     mu: torch.Tensor,
     theta: torch.Tensor,
@@ -62,6 +91,15 @@ def _log_nb_rates(
     log_theta_rate = -torch.log1p(mu / (theta + eps))
     log_mu_rate = -torch.log1p(theta / (mu + eps))
     return log_theta_rate, log_mu_rate
+
+
+def _warn_log_fn_ignored(log_fn: Callable) -> None:
+    if log_fn is not torch.log:
+        warnings.warn(
+            "`log_fn` has no effect and will be removed in scvi-tools 1.6.",
+            FutureWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
 
 
 def log_zinb_positive(
@@ -88,7 +126,8 @@ def log_zinb_positive(
     eps
         numerical stability constant
     log_fn
-        log function
+        Has no effect. Passing a value other than :func:`torch.log` emits a ``FutureWarning``;
+        the parameter will be removed in scvi-tools 1.6.
     lgamma_fn
         log gamma function
 
@@ -96,11 +135,13 @@ def log_zinb_positive(
     -----
     We parametrize the bernoulli using the logits, hence the softplus functions appearing.
     """
+    _warn_log_fn_ignored(log_fn)
     lgamma = lgamma_fn
     # theta is the dispersion rate. If .ndimension() == 1, it is shared for all cells (regardless
     # of batch or labels)
     if theta.ndimension() == 1:
         theta = theta.view(1, theta.size(0))  # In this case, we reshape theta for broadcasting
+    theta = _collapse_expanded(theta, x, mu, pi)
 
     # Uses log(sigmoid(x)) = -softplus(-x)
     softplus_pi = F.softplus(-pi)
@@ -108,7 +149,6 @@ def log_zinb_positive(
     pi_theta_log = -pi + theta * log_theta_rate
 
     case_zero = F.softplus(pi_theta_log) - softplus_pi
-    mul_case_zero = torch.mul((x < eps).type(torch.float32), case_zero)
 
     case_non_zero = (
         -softplus_pi
@@ -118,9 +158,10 @@ def log_zinb_positive(
         - lgamma(theta)
         - lgamma(x + 1)
     )
-    mul_case_non_zero = torch.mul((x > eps).type(torch.float32), case_non_zero)
 
-    res = mul_case_zero + mul_case_non_zero
+    # A single select rather than two float masks, two multiplications and an addition:
+    # the same values for count data, with three fewer passes over the minibatch.
+    res = torch.where(x < eps, case_zero, case_non_zero)
 
     return res
 
@@ -146,11 +187,14 @@ def log_nb_positive(
     eps
         numerical stability constant
     log_fn
-        log function
+        Has no effect. Passing a value other than :func:`torch.log` emits a ``FutureWarning``;
+        the parameter will be removed in scvi-tools 1.6.
     lgamma_fn
         log gamma function
     """
+    _warn_log_fn_ignored(log_fn)
     lgamma = lgamma_fn
+    theta = _collapse_expanded(theta, x, mu)
     log_theta_rate, log_mu_rate = _log_nb_rates(mu, theta, eps)
     res = (
         theta * log_theta_rate
@@ -200,21 +244,23 @@ def log_mixture_nb(
     eps
         Numerical stability constant
     log_fn
-        log function
+        Has no effect. Passing a value other than :func:`torch.log` emits a ``FutureWarning``;
+        the parameter will be removed in scvi-tools 1.6.
     lgamma_fn
         log gamma function
     """
-    log = log_fn
+    _warn_log_fn_ignored(log_fn)
     lgamma = lgamma_fn
     if theta_2 is not None:
-        log_nb_1 = log_nb_positive(x, mu_1, theta_1, eps=eps, log_fn=log, lgamma_fn=lgamma)
-        log_nb_2 = log_nb_positive(x, mu_2, theta_2, eps=eps, log_fn=log, lgamma_fn=lgamma)
+        log_nb_1 = log_nb_positive(x, mu_1, theta_1, eps=eps, lgamma_fn=lgamma)
+        log_nb_2 = log_nb_positive(x, mu_2, theta_2, eps=eps, lgamma_fn=lgamma)
         logsumexp = torch.logsumexp(torch.stack((log_nb_1, log_nb_2 - pi_logits)), dim=0)
     # this is intended to reduce repeated computations
     else:
         theta = theta_1
         if theta.ndimension() == 1:
             theta = theta.view(1, theta.size(0))  # In this case, we reshape theta for broadcasting
+        theta = _collapse_expanded(theta, x, mu_1, mu_2)
 
         log_theta_rate_1, log_mu_rate_1 = _log_nb_rates(mu_1, theta, eps)
         log_theta_rate_2, log_mu_rate_2 = _log_nb_rates(mu_2, theta, eps)
@@ -236,37 +282,6 @@ def log_mixture_nb(
     log_mixture_nb_res = logsumexp - softplus_pi
 
     return log_mixture_nb_res
-
-
-def _convert_mean_disp_to_counts_logits(
-    mu: torch.Tensor,
-    theta: torch.Tensor,
-    eps: float = 1e-6,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    r"""NB parameterizations conversion.
-
-    Parameters
-    ----------
-    mu
-        mean of the NB distribution.
-    theta
-        inverse overdispersion.
-    eps
-        constant used for numerical log stability. (Default value = 1e-6)
-
-    Returns
-    -------
-    type
-        the number of failures until the experiment is stopped
-        and the success probability.
-    """
-    if not (mu is None) == (theta is None):
-        raise ValueError(
-            "If using the mu/theta NB parameterization, both parameters must be specified"
-        )
-    logits = (mu + eps).log() - (theta + eps).log()
-    total_count = theta
-    return total_count, logits
 
 
 def _convert_counts_logits_to_mean_disp(
@@ -317,6 +332,8 @@ class Poisson(PoissonTorch):
 
     """
 
+    __repr__ = _param_repr
+
     def __init__(
         self,
         rate: torch.Tensor,
@@ -325,18 +342,6 @@ class Poisson(PoissonTorch):
     ):
         super().__init__(rate=rate, validate_args=validate_args)
         self.scale = scale
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
 
     def get_normalized(self, key) -> torch.Tensor:
         if key == "mu":
@@ -379,6 +384,8 @@ class NegativeBinomial(Distribution):
     validate_args
         Raise ValueError if arguments do not match constraints
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "mu": optional_constraint(constraints.greater_than_eq(0)),
@@ -476,18 +483,6 @@ class NegativeBinomial(Distribution):
 
     def _gamma(self) -> Gamma:
         return _gamma(self.theta, self.mu, self.on_mps)
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
 
 
 class ZeroInflatedNegativeBinomial(NegativeBinomial):
@@ -588,14 +583,15 @@ class ZeroInflatedNegativeBinomial(NegativeBinomial):
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
         """Log probability."""
-        try:
-            self._validate_sample(value)
-        except ValueError:
-            warnings.warn(
-                "The value argument must be within the support of the distribution",
-                UserWarning,
-                stacklevel=settings.warnings_stacklevel,
-            )
+        if self._validate_args:
+            try:
+                self._validate_sample(value)
+            except ValueError:
+                warnings.warn(
+                    "The value argument must be within the support of the distribution",
+                    UserWarning,
+                    stacklevel=settings.warnings_stacklevel,
+                )
         lgamma_fn = _lgamma_fn(self.on_mps)
         return log_zinb_positive(
             value, self.mu, self.theta, self.zi_logits, eps=1e-08, lgamma_fn=lgamma_fn
@@ -623,6 +619,8 @@ class NegativeBinomialMixture(Distribution):
     validate_args
         Raise ValueError if arguments do not match constraints
     """
+
+    __repr__ = _param_repr
 
     arg_constraints = {
         "mu1": constraints.greater_than_eq(0),
@@ -701,14 +699,15 @@ class NegativeBinomialMixture(Distribution):
 
     def log_prob(self, value: torch.Tensor) -> torch.Tensor:
         """Log probability."""
-        try:
-            self._validate_sample(value)
-        except ValueError:
-            warnings.warn(
-                "The value argument must be within the support of the distribution",
-                UserWarning,
-                stacklevel=settings.warnings_stacklevel,
-            )
+        if self._validate_args:
+            try:
+                self._validate_sample(value)
+            except ValueError:
+                warnings.warn(
+                    "The value argument must be within the support of the distribution",
+                    UserWarning,
+                    stacklevel=settings.warnings_stacklevel,
+                )
         lgamma_fn = _lgamma_fn(self.on_mps)
         return log_mixture_nb(
             value,
@@ -720,15 +719,3 @@ class NegativeBinomialMixture(Distribution):
             eps=1e-08,
             lgamma_fn=lgamma_fn,
         )
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"

@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from scvi._types import AnnOrMuData
     from scvi.train._config import KwargsLike
 
-
 logger = logging.getLogger(__name__)
 
 
@@ -580,11 +579,6 @@ class SemisupervisedTrainingMixin:
         std_attrs = attrs.std(axis=0)
         idx = mean_attrs.argsort()[::-1] - 1  # their rank
 
-        # check how to populate these features' table
-        # self.view_anndata_setup(adata)
-        # self._model_summary_string
-        # self._get_user_attributes()
-        # self.registry_['field_registries']
         if type(adata).__name__ == "MuData":
             # a multimodality in mudata format
             mod_list = adata.mod_names

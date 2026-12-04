@@ -180,7 +180,159 @@ def parse_device_args(
         raise ImportError("Please install gpu support to use this functionality.")
 
 
+def _get_group_row_weights(data, idx1, idx2) -> tuple[np.ndarray, np.ndarray] | None:
+    """Per-observation weights ``1 / n`` selecting two sub-populations of a sparse matrix.
+
+    Returns ``None`` if the weighted formulation does not apply (dense or non CSR/CSC data,
+    empty sub-populations, out-of-range or negative indices), in which case the caller should
+    slice the data instead.
+    """
+    if not sp_sparse.issparse(data) or data.format not in ("csr", "csc") or data.ndim != 2:
+        return None
+    n_obs = data.shape[0]
+    weights = []
+    for idx in (idx1, idx2):
+        idx = np.asarray(idx)
+        if idx.ndim != 1:
+            return None
+        if idx.dtype == bool:
+            if idx.shape[0] != n_obs:
+                return None
+            counts = idx.astype(np.float64)
+        elif np.issubdtype(idx.dtype, np.integer):
+            if idx.size == 0 or idx.min() < 0 or idx.max() >= n_obs:
+                return None
+            # repeated indices are counted as many times as they appear
+            counts = np.bincount(idx, minlength=n_obs).astype(np.float64)
+        else:
+            return None
+        n_selected = counts.sum()
+        if n_selected == 0:
+            return None
+        weights.append(counts / n_selected)
+    return weights[0], weights[1]
+
+
+def _sparse_weighted_row_sums(data, weights: np.ndarray) -> np.ndarray:
+    """Weighted sums over the rows of a sparse matrix.
+
+    Parameters
+    ----------
+    data
+        Sparse matrix of shape ``(n_obs, n_vars)``.
+    weights
+        Dense array of shape ``(n_obs, k)``.
+
+    Returns
+    -------
+    Dense array of shape ``(k, n_vars)`` equal to ``weights.T @ data``.
+    """
+    return np.asarray(data.T @ weights).T
+
+
+def _sparse_indicator(data, kind: Literal["nonzero", "positive"]):
+    """Sparse matrix with the same sparsity structure holding ``data != 0`` or ``data > 0``.
+
+    Explicitly stored zeros are handled correctly (their indicator is ``0``).
+    """
+    if data.format in ("csr", "csc") and data.has_canonical_format:
+        indicator = data.data != 0 if kind == "nonzero" else data.data > 0
+        # shares the index arrays with ``data``
+        return type(data)(
+            (indicator.astype(np.float64), data.indices, data.indptr), shape=data.shape
+        )
+    indicator = data != 0 if kind == "nonzero" else data > 0
+    return indicator.astype(np.float64)
+
+
+def _sparse_group_mean(data, idx) -> np.ndarray:
+    """Column means of the rows ``idx`` of ``data``, as a flat array.
+
+    Equivalent to ``np.asarray(np.mean(data[idx], 0)).flatten()`` without slicing sparse data.
+    """
+    weights = _get_group_row_weights(data, idx, idx)
+    if weights is None:
+        return np.asarray(np.mean(data[idx], 0)).flatten()
+    mean = _sparse_weighted_row_sums(data, weights[0][:, None])[0]
+    mean_dtype = data.dtype if np.issubdtype(data.dtype, np.floating) else np.float64
+    return mean.astype(mean_dtype)
+
+
 def scrna_raw_counts_properties(
+    adata_manager: AnnDataManager,
+    idx1: list[int] | np.ndarray,
+    idx2: list[int] | np.ndarray,
+    var_idx: list[int] | np.ndarray | None = None,
+) -> dict[str, np.ndarray]:
+    """Computes and returns some statistics on the raw counts of two sub-populations.
+
+    Parameters
+    ----------
+    adata_manager
+        :class:`~scvi.data.AnnDataManager` object setup with :class:`~scvi.model.SCVI`.
+    idx1
+        subset of indices describing the first population.
+    idx2
+        subset of indices describing the second population.
+    var_idx
+        subset of variables to extract properties from. if None, all variables are used.
+
+    Returns
+    -------
+    type
+        Dict of ``np.ndarray`` containing, by pair (one for each sub-population),
+        mean expression per gene, proportion of non-zero expression per gene, mean of normalized
+        expression.
+    """
+    adata = adata_manager.adata
+    data = adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY)
+    weights = _get_group_row_weights(data, idx1, idx2)
+    if weights is None:
+        # dense or unusual inputs: slice the two sub-populations out of the data
+        return _scrna_raw_counts_properties_by_slicing(adata_manager, idx1, idx2, var_idx)
+    w1, w2 = weights
+
+    key = "_scvi_raw_norm_scaling"
+    if key not in adata.obs.keys():
+        scaling_factor = 1 / np.asarray(data.sum(axis=1)).ravel().reshape(-1, 1)
+        scaling_factor *= 1e4
+        adata.obs[key] = scaling_factor.ravel()
+    else:
+        scaling_factor = adata.obs[key].to_numpy().ravel().reshape(-1, 1)
+    # dtype of the normalized means when the normalized data is computed explicitly
+    norm_dtype = np.result_type(data.dtype, scaling_factor.dtype)
+    if not np.issubdtype(norm_dtype, np.floating):
+        norm_dtype = np.float64
+    scaling_factor = np.asarray(scaling_factor, dtype=np.float64).ravel()
+
+    # Column means of a sub-population are weighted column sums of the full matrix, with weights
+    # 1 / n for the cells of the sub-population and 0 otherwise. This needs neither a copy of
+    # the rows of each sub-population nor a normalized copy of the counts.
+    with np.errstate(invalid="ignore", over="ignore"):
+        norm_w1 = np.where(w1 > 0, w1 * scaling_factor, 0.0)
+        norm_w2 = np.where(w2 > 0, w2 * scaling_factor, 0.0)
+    sums = _sparse_weighted_row_sums(data, np.stack([w1, w2, norm_w1, norm_w2], axis=1))
+    nonz = _sparse_weighted_row_sums(
+        _sparse_indicator(data, "nonzero"), np.stack([w1, w2], axis=1)
+    )
+    if var_idx is not None:
+        sums = sums[:, var_idx]
+        nonz = nonz[:, var_idx]
+
+    # same output dtypes as the column means of the sliced data
+    mean_dtype = data.dtype if np.issubdtype(data.dtype, np.floating) else np.float64
+    properties = {
+        "raw_mean1": sums[0].astype(mean_dtype),
+        "raw_mean2": sums[1].astype(mean_dtype),
+        "non_zeros_proportion1": nonz[0],
+        "non_zeros_proportion2": nonz[1],
+        "raw_normalized_mean1": sums[2].astype(norm_dtype),
+        "raw_normalized_mean2": sums[3].astype(norm_dtype),
+    }
+    return properties
+
+
+def _scrna_raw_counts_properties_by_slicing(
     adata_manager: AnnDataManager,
     idx1: list[int] | np.ndarray,
     idx2: list[int] | np.ndarray,
@@ -346,13 +498,23 @@ def scatac_raw_counts_properties(
         Dict of ``np.ndarray`` containing, by pair (one for each subpopulation).
     """
     data = adata_manager.get_from_registry(registry_key)
-    data1 = data[idx1]
-    data2 = data[idx2]
-    if var_idx is not None:
-        data1 = data1[:, var_idx]
-        data2 = data2[:, var_idx]
-    mean1 = np.asarray((data1 > 0).mean(axis=0)).ravel()
-    mean2 = np.asarray((data2 > 0).mean(axis=0)).ravel()
+    weights = _get_group_row_weights(data, idx1, idx2)
+    if weights is None:
+        data1 = data[idx1]
+        data2 = data[idx2]
+        if var_idx is not None:
+            data1 = data1[:, var_idx]
+            data2 = data2[:, var_idx]
+        mean1 = np.asarray((data1 > 0).mean(axis=0)).ravel()
+        mean2 = np.asarray((data2 > 0).mean(axis=0)).ravel()
+    else:
+        # weighted column sums of the full matrix instead of slicing each sub-population
+        means = _sparse_weighted_row_sums(
+            _sparse_indicator(data, "positive"), np.stack(weights, axis=1)
+        )
+        if var_idx is not None:
+            means = means[:, var_idx]
+        mean1, mean2 = means[0], means[1]
     properties = {"emp_mean1": mean1, "emp_mean2": mean2, "emp_effect": (mean1 - mean2)}
     return properties
 
@@ -426,3 +588,138 @@ def _get_var_names_from_manager(
     adata_manager: AnnDataManager, registry_key: str = REGISTRY_KEYS.X_KEY
 ) -> np.ndarray:
     return np.asarray(adata_manager.get_state_registry(registry_key).column_names)
+
+
+class _OutputBuffer:
+    """Collects per-minibatch arrays along the observation axis.
+
+    If the number of observations is known in advance, minibatches are written into a single
+    preallocated array, which avoids the transient 2x peak memory of ``list`` +
+    :func:`numpy.concatenate`. Otherwise (e.g., arbitrary iterators), falls back to the latter.
+
+    Parameters
+    ----------
+    n_obs
+        Total number of observations that will be added. ``None`` if unknown.
+    """
+
+    def __init__(self, n_obs: int | None = None):
+        self._n_obs = n_obs
+        self._array = None
+        self._chunks = []
+        self._cursor = 0
+        self._axis = 0
+
+    def add(self, chunk: np.ndarray) -> None:
+        """Add a minibatch; observations are on axis 0 (2D input) or axis -2 (3D input)."""
+        axis = 0 if chunk.ndim <= 2 else chunk.ndim - 2
+        self._axis = axis
+        n_chunk = chunk.shape[axis]
+        if self._n_obs is not None and self._array is None and not self._chunks:
+            shape = list(chunk.shape)
+            shape[axis] = self._n_obs
+            self._array = np.empty(shape, dtype=chunk.dtype)
+        if self._array is not None:
+            compatible = (
+                chunk.ndim == self._array.ndim
+                and chunk.dtype == self._array.dtype
+                and self._cursor + n_chunk <= self._n_obs
+                and chunk.shape[:axis] == self._array.shape[:axis]
+                and chunk.shape[axis + 1 :] == self._array.shape[axis + 1 :]
+            )
+            if compatible:
+                sl = [slice(None)] * chunk.ndim
+                sl[axis] = slice(self._cursor, self._cursor + n_chunk)
+                self._array[tuple(sl)] = chunk
+                self._cursor += n_chunk
+                return
+            # the announced size was wrong; fall back to concatenation
+            self._chunks = [self._filled()]
+            self._array = None
+        self._chunks.append(chunk)
+        self._cursor += n_chunk
+
+    def _filled(self) -> np.ndarray:
+        sl = [slice(None)] * self._array.ndim
+        sl[self._axis] = slice(0, self._cursor)
+        return self._array[tuple(sl)]
+
+    def get(self) -> np.ndarray:
+        """Return all observations added so far as a single array."""
+        if self._array is not None:
+            return self._array if self._cursor == self._n_obs else self._filled().copy()
+        return np.concatenate(self._chunks, axis=self._axis)
+
+
+def _get_n_obs_from_dataloader(dataloader) -> int | None:
+    """Number of observations a dataloader iterates over, if it can be determined."""
+    indices = getattr(dataloader, "indices", None)
+    if indices is None:
+        return None
+    try:
+        indices = np.asarray(indices)
+    except (TypeError, ValueError):
+        return None
+    if indices.ndim != 1:
+        return None
+    return int(indices.sum()) if indices.dtype == bool else len(indices)
+
+
+def _get_feature_mask(all_features, feature_list) -> np.ndarray:
+    """Boolean mask of ``all_features`` that are in ``feature_list`` (hash-based lookup)."""
+    import pandas as pd
+
+    return np.asarray(pd.Index(all_features).isin(list(feature_list)), dtype=bool)
+
+
+def _uses_generic_forward(module) -> bool:
+    """Whether ``module.forward`` is the generic inference -> generative pass.
+
+    Modules that override ``forward`` (e.g., to pass extra inputs to the generative model) must
+    keep using their own ``forward``.
+    """
+    from scvi.module.base import BaseModuleClass
+
+    return getattr(type(module), "forward", None) is BaseModuleClass.forward
+
+
+def _iter_transform_batch_outputs(
+    module,
+    tensors: dict,
+    transform_batch: Sequence,
+    n_samples: int,
+    encode_once: bool,
+    generative_kwargs_fn=None,
+):
+    """Yield ``(inference_outputs, generative_outputs)`` for every batch in ``transform_batch``.
+
+    If ``encode_once`` is ``True``, more than one batch is requested and the module uses the
+    generic forward pass, the encoder is run a single time and only the decoder is re-run for
+    every batch, i.e., all batches share the same posterior sample of the latent variables.
+    Otherwise, a full forward pass is performed for every batch.
+    """
+    if generative_kwargs_fn is None:
+
+        def generative_kwargs_fn(batch):
+            return {"transform_batch": batch}
+
+    if encode_once and len(transform_batch) > 1 and _uses_generic_forward(module):
+        from scvi.module.base._decorators import _move_data_to_device
+
+        tensors = _move_data_to_device(tensors, module.device)
+        inference_inputs = module._get_inference_input(tensors)
+        inference_outputs = module.inference(**inference_inputs, n_samples=n_samples)
+        for batch in transform_batch:
+            generative_inputs = module._get_generative_input(tensors, inference_outputs)
+            generative_outputs = module.generative(
+                **generative_inputs, **generative_kwargs_fn(batch)
+            )
+            yield inference_outputs, generative_outputs
+    else:
+        for batch in transform_batch:
+            yield module.forward(
+                tensors=tensors,
+                inference_kwargs={"n_samples": n_samples},
+                generative_kwargs=generative_kwargs_fn(batch),
+                compute_loss=False,
+            )

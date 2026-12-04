@@ -164,6 +164,7 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         self.n_input_proteins = n_input_proteins
         self.protein_dispersion = protein_dispersion
         self.latent_distribution = latent_distribution
+        # assigning also builds the per-panel lookup buffer used by ``loss``
         self.protein_batch_mask = protein_batch_mask
         self.encode_covariates = encode_covariates
         self.use_size_factor_key = use_size_factor_key
@@ -268,38 +269,64 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
             **_extra_decoder_kwargs,
         )
 
-    def get_sample_dispersion(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        batch_index: torch.Tensor | None = None,
-        label: torch.Tensor | None = None,
-        n_samples: int = 1,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Returns the tensors of dispersions for genes and proteins.
+    @property
+    def protein_batch_mask(self) -> dict[str | int, np.ndarray] | None:
+        """Per-panel mask of the proteins that were measured, keyed by panel index."""
+        return self._protein_batch_mask
 
-        Parameters
-        ----------
-        x
-            tensor of values with shape ``(batch_size, n_input_genes)``
-        y
-            tensor of values with shape ``(batch_size, n_input_proteins)``
-        batch_index
-            array that indicates which batch the cells belong to with shape ``batch_size``
-        label
-            tensor of cell-types labels with shape ``(batch_size, n_labels)``
-        n_samples
-            number of samples
+    @protein_batch_mask.setter
+    def protein_batch_mask(self, protein_batch_mask: dict[str | int, np.ndarray] | None):
+        self._protein_batch_mask = protein_batch_mask
+        self._set_protein_batch_mask_buffer(protein_batch_mask)
 
-        Returns
-        -------
-        type
-            tensors of dispersions of the negative binomial distribution
+    def _set_protein_batch_mask_buffer(
+        self, protein_batch_mask: dict[str | int, np.ndarray] | None
+    ) -> None:
+        """Stack the per-panel masks into a ``(n_panel, n_proteins)`` lookup table.
+
+        ``loss`` then builds the minibatch mask with one indexing operation on the module's
+        device, instead of looping over the panels in the minibatch, reading each panel index
+        back to the host and uploading its mask. The buffer is not persistent, so it is absent
+        from the ``state_dict`` and saved models are unchanged. It is left as ``None`` when the
+        masks cannot be stacked into a table indexed by panel, in which case ``loss`` falls
+        back to the per-panel loop.
         """
-        outputs = self.inference(x, y, batch_index=batch_index, label=label, n_samples=n_samples)
-        px_r = outputs["px_"]["r"]
-        py_r = outputs["py_"]["r"]
-        return px_r, py_r
+        table = None
+        if protein_batch_mask is not None:
+            try:
+                rows = [
+                    np.asarray(protein_batch_mask[str(i)]).astype(np.float32)
+                    for i in range(len(protein_batch_mask))
+                ]
+                if all(row.ndim == 1 and row.shape == rows[0].shape for row in rows):
+                    table = torch.from_numpy(np.stack(rows))
+            except (KeyError, IndexError, TypeError, ValueError):
+                table = None
+            if table is not None and len(self._parameters) > 0:
+                # re-assigned after construction: keep the table on the module's device
+                table = table.to(next(iter(self._parameters.values())).device)
+        if "_protein_batch_mask_table" in self._buffers:
+            self._protein_batch_mask_table = table
+        else:
+            self.register_buffer("_protein_batch_mask_table", table, persistent=False)
+
+    def _get_protein_batch_mask_minibatch(
+        self, panel_index: torch.Tensor, y: torch.Tensor
+    ) -> torch.Tensor | None:
+        """Mask of measured proteins for every cell of the minibatch, or ``None``."""
+        if self.protein_batch_mask is None:
+            return None
+        table = self._protein_batch_mask_table
+        if table is not None:
+            return table[panel_index.reshape(-1).long()].to(dtype=y.dtype)
+        pro_batch_mask_minibatch = torch.zeros_like(y)
+        for b in torch.unique(panel_index):
+            b_indices = (panel_index == b).reshape(-1)
+            pro_batch_mask_minibatch[b_indices] = torch.tensor(
+                self.protein_batch_mask[str(int(b.item()))].astype(np.float32),
+                device=y.device,
+            )
+        return pro_batch_mask_minibatch
 
     def get_reconstruction_loss(
         self,
@@ -608,24 +635,7 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
                 library_gene = self.encoder.l_transformation(untran_l)
 
         # Background regularization
-        if self.gene_dispersion == "gene-label":
-            # px_r gets transposed - last dimension is nb genes
-            px_r = F.linear(one_hot(label.squeeze(-1), self.n_labels).float(), self.px_r)
-        elif self.gene_dispersion == "gene-batch":
-            px_r = F.linear(one_hot(batch_index.squeeze(-1), self.n_batch).float(), self.px_r)
-        elif self.gene_dispersion == "gene":
-            px_r = self.px_r
-        px_r = torch.exp(px_r)
-
-        if self.protein_dispersion == "protein-label":
-            # py_r gets transposed - last dimension is n_proteins
-            py_r = F.linear(one_hot(label.squeeze(-1), self.n_labels).float(), self.py_r)
-        elif self.protein_dispersion == "protein-batch":
-            py_r = F.linear(one_hot(batch_index.squeeze(-1), self.n_batch).float(), self.py_r)
-        elif self.protein_dispersion == "protein":
-            py_r = self.py_r
-        py_r = torch.exp(py_r)
-
+        # (the dispersions px_r / py_r are computed in ``generative``, where they are used)
         if self.n_panel > 0:
             py_back_alpha_prior = F.linear(
                 one_hot(panel_index.squeeze(-1), self.n_panel).float(), self.background_pro_alpha
@@ -669,16 +679,7 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         panel_index = tensors[self.panel_key]
         y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
 
-        if self.protein_batch_mask is not None:
-            pro_batch_mask_minibatch = torch.zeros_like(y)
-            for b in torch.unique(panel_index):
-                b_indices = (panel_index == b).reshape(-1)
-                pro_batch_mask_minibatch[b_indices] = torch.tensor(
-                    self.protein_batch_mask[str(int(b.item()))].astype(np.float32),
-                    device=y.device,
-                )
-        else:
-            pro_batch_mask_minibatch = None
+        pro_batch_mask_minibatch = self._get_protein_batch_mask_minibatch(panel_index, y)
 
         reconst_loss_gene, reconst_loss_protein = self.get_reconstruction_loss(
             x, y, px_, py_, pro_batch_mask_minibatch, per_batch_efficiency
@@ -704,9 +705,11 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         kl_div_back_pro_full = kl(
             Normal(py_["back_alpha"], py_["back_beta"]), inference_outputs["back_mean_prior"]
         )
-        lkl_back_pro_full = -torch.distributions.LogNormal(
-            torch.tensor([0.0]).to(x.device), torch.tensor([1.0]).to(x.device)
-        ).log_prob(per_batch_efficiency)
+        # scalar parameters on the efficiency's device and dtype; nothing copied from the host
+        zero = per_batch_efficiency.new_zeros(())
+        lkl_back_pro_full = -torch.distributions.LogNormal(zero, zero + 1.0).log_prob(
+            per_batch_efficiency
+        )
         lkl_protein_expressed = -1e-3 * torch.distributions.Bernoulli(
             logits=py_["mixing"]
         ).log_prob(torch.ones_like(py_["mixing"]))
@@ -800,7 +803,6 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         for i in range(n_mc_samples):
             # Distribution parameters and sampled variables
             inference_outputs, generative_outputs, losses = self.forward(tensors)
-            # outputs = self.module.inference(x, y, batch_index, labels)
             qz = inference_outputs[MODULE_KEYS.QZ_KEY]
             ql = inference_outputs[MODULE_KEYS.QL_KEY]
             z = inference_outputs[MODULE_KEYS.Z_KEY]
