@@ -55,6 +55,8 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 
 #### Fixed
 
+- {func}`scvi.data.pbmc_dataset` keeps `adata.var["gene_symbols"]` again; it was dropped since
+  1.5.1 when the two 10x runs were joined with {func}`anndata.concat` {pr}`4138`.
 - {meth}`scvi.model.TOTALVI.get_normalized_expression` applied `library_size` once per transform
   batch instead of once {pr}`4138`.
 - `get_marginal_ll` with `return_mean=True` now weights each minibatch by its size {pr}`4138`.
