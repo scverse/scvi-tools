@@ -26,6 +26,7 @@ import pandas as pd
 import torch
 
 from scvi import settings
+from scvi.model._utils import _get_batch_code_from_category
 from scvi.model.base._de_core import (
     _de_core,
 )
@@ -34,6 +35,16 @@ from scvi.utils import de_dsp
 from ._utils import scmc_raw_counts_properties
 
 logger = logging.getLogger(__name__)
+
+
+def _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs: dict) -> None:
+    if importance_weighting_kwargs:
+        warnings.warn(
+            "`importance_weighting_kwargs` have no effect and will no longer be accepted from "
+            f"scvi-tools 1.6. Ignored: {sorted(importance_weighting_kwargs)}.",
+            FutureWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
 
 
 class BSSeqMixin:
@@ -51,6 +62,7 @@ class BSSeqMixin:
         return_mean: bool = True,
         return_numpy: bool | None = None,
         context: str | None = None,
+        transform_batch: Sequence[Number | str] | Number | str | None = None,
         **importance_weighting_kwargs,
     ) -> (np.ndarray | pd.DataFrame) | dict[str, np.ndarray | pd.DataFrame]:
         r"""Returns the normalized (decoded) methylation.
@@ -84,6 +96,16 @@ class BSSeqMixin:
             If not `None`, returns normalized methylation levels for the specified
             methylation context. Otherwise, a dictionary with contexts as keys and normalized
             methylation levels as values is returned.
+        transform_batch
+            Batch to condition the decoder on; the encoder always sees the observed batch.
+            If transform_batch is:
+
+            - None, then real observed batch is used.
+            - int or str, then batch transform_batch is used.
+            - list of int or str, then the decoded methylation is averaged over these batches.
+        importance_weighting_kwargs
+            Has no effect. Passing any emits a ``FutureWarning``; they will no longer be accepted
+            from scvi-tools 1.6.
 
         Returns
         -------
@@ -99,7 +121,11 @@ class BSSeqMixin:
         corresponding to individual methylation contexts with values determined as
         described above.
         """
+        _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs)
         mdata = self._validate_anndata(mdata)
+        transform_batch = _get_batch_code_from_category(
+            self.get_anndata_manager(mdata, required=True), transform_batch
+        )
 
         if context is not None and context not in self.contexts:
             raise ValueError(
@@ -129,17 +155,22 @@ class BSSeqMixin:
         exprs = defaultdict(list)
 
         for tensors in scdl:
-            inference_kwargs = {"n_samples": n_samples}
-            inference_outputs, generative_outputs = self.module.forward(
-                tensors=tensors,
-                inference_kwargs=inference_kwargs,
-                generative_kwargs={},
-                compute_loss=False,
+            inference_outputs = self.module.inference(
+                **self.module._get_inference_input(tensors), n_samples=n_samples
             )
+            generative_inputs = self.module._get_generative_input(tensors, inference_outputs)
+            observed_batch = generative_inputs["batch_index"]
+            per_batch = defaultdict(list)
+            for batch in transform_batch:
+                generative_inputs["batch_index"] = (
+                    observed_batch if batch is None else torch.full_like(observed_batch, batch)
+                )
+                generative_outputs = self.module.generative(**generative_inputs)
+                for ctxt in self.contexts:
+                    per_batch[ctxt].append(generative_outputs["px_mu"][ctxt][..., region_mask])
 
             for ctxt in self.contexts:
-                exp_ = generative_outputs["px_mu"][ctxt]
-                exp_ = exp_[..., region_mask]
+                exp_ = torch.stack(per_batch[ctxt]).mean(0)
                 exprs[ctxt].append(exp_.cpu())
 
         cell_axis = 1 if n_samples > 1 else 0
@@ -229,8 +260,8 @@ class BSSeqMixin:
             DataFrame includes region names as columns. If either `n_samples=1` or
             `return_mean=True`, defaults to `False`. Otherwise, it defaults to `True`.
         importance_weighting_kwargs
-            Keyword arguments passed into
-            :meth:`~scvi.model.base.RNASeqMixin.get_importance_weights`.
+            Has no effect. Passing any emits a ``FutureWarning``; they will no longer be accepted
+            from scvi-tools 1.6.
 
         Returns
         -------
@@ -242,18 +273,19 @@ class BSSeqMixin:
         Otherwise, the method expects `n_samples_overall` to be provided and returns a 2d tensor
         of shape (n_samples_overall, n_regions).
         """
+        _warn_importance_weighting_kwargs_ignored(importance_weighting_kwargs)
+        # ``weights`` is accepted for the differential methylation interface; only uniform
+        # weighting is implemented.
         exprs = self.get_normalized_methylation(
             mdata=mdata,
             indices=indices,
-            transform_batch=transform_batch,
             region_list=region_list,
             n_samples=n_samples,
             n_samples_overall=n_samples_overall,
-            weights=weights,
             batch_size=batch_size,
             return_mean=return_mean,
             return_numpy=return_numpy,
-            **importance_weighting_kwargs,
+            transform_batch=transform_batch,
         )
         return exprs[context]
 
@@ -393,8 +425,6 @@ class BSSeqMixin:
 
 class BSSeqModuleMixin:
     """Shared methods for BS-seq VAE modules."""
-
-    data_input_keys = [METHYLVI_REGISTRY_KEYS.MC_KEY, METHYLVI_REGISTRY_KEYS.COV_KEY]
 
     def _compute_minibatch_reconstruction_loss(self, minibatch_size, tensors, generative_outputs):
         reconst_loss = torch.zeros(minibatch_size).to(self.device)

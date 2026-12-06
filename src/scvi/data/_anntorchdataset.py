@@ -24,6 +24,15 @@ logger = logging.getLogger(__name__)
 SparseDataset = (CSRDataset, CSCDataset)
 
 
+def _is_dask_array(data) -> bool:
+    """Whether ``data`` is a :class:`dask.array.Array`, without requiring dask."""
+    if not is_package_installed("dask"):
+        return False
+    import dask.array as da
+
+    return isinstance(data, da.Array)
+
+
 class AnnTorchDataset(Dataset):
     """Extension of :class:`~torch.utils.data.Dataset` for :class:`~anndata.AnnData` objects.
 
@@ -135,7 +144,6 @@ class AnnTorchDataset(Dataset):
             indexes = np.sort(indexes)
 
         data_map = {}
-        sliced_data = None
 
         for key, dtype in self.keys_and_dtypes.items():
             data = self.data[key]
@@ -156,11 +164,8 @@ class AnnTorchDataset(Dataset):
                 # used to record the type data minification
                 # TODO: Adata manager should have a list of which fields it will load
                 continue
-            elif is_package_installed("dask"):
-                import dask.array as da
-
-                if isinstance(data, da.Array):
-                    sliced_data = data[indexes].compute()
+            elif _is_dask_array(data):
+                sliced_data = data[indexes].compute()
             else:
                 raise TypeError(f"{key} is not a supported type")
 

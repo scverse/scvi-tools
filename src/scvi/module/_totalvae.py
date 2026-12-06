@@ -268,39 +268,6 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
             **_extra_decoder_kwargs,
         )
 
-    def get_sample_dispersion(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        batch_index: torch.Tensor | None = None,
-        label: torch.Tensor | None = None,
-        n_samples: int = 1,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Returns the tensors of dispersions for genes and proteins.
-
-        Parameters
-        ----------
-        x
-            tensor of values with shape ``(batch_size, n_input_genes)``
-        y
-            tensor of values with shape ``(batch_size, n_input_proteins)``
-        batch_index
-            array that indicates which batch the cells belong to with shape ``batch_size``
-        label
-            tensor of cell-types labels with shape ``(batch_size, n_labels)``
-        n_samples
-            number of samples
-
-        Returns
-        -------
-        type
-            tensors of dispersions of the negative binomial distribution
-        """
-        outputs = self.inference(x, y, batch_index=batch_index, label=label, n_samples=n_samples)
-        px_r = outputs["px_"]["r"]
-        py_r = outputs["py_"]["r"]
-        return px_r, py_r
-
     def get_reconstruction_loss(
         self,
         x: torch.Tensor,
@@ -800,7 +767,6 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         for i in range(n_mc_samples):
             # Distribution parameters and sampled variables
             inference_outputs, generative_outputs, losses = self.forward(tensors)
-            # outputs = self.module.inference(x, y, batch_index, labels)
             qz = inference_outputs[MODULE_KEYS.QZ_KEY]
             ql = inference_outputs[MODULE_KEYS.QL_KEY]
             z = inference_outputs[MODULE_KEYS.Z_KEY]

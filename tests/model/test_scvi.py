@@ -869,14 +869,10 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata2, dir_path)  # see here how those extra genes were removed
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata2, dir_path)
-    # model2 = SCVI(adata2, n_latent=n_latent)
-    # model2.train(1, check_val_every_n_epoch=1)
 
     adata3 = SCVI.prepare_query_anndata(adata2, dir_path, inplace=False)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata3, dir_path)
-    # model3 = SCVI(adata3, n_latent=n_latent)
-    # model3.train(1, check_val_every_n_epoch=1)
 
     # try the opposite - with the categ covariate - raise the error
     # adata4 has more genes and a perfect subset of adata1
@@ -906,8 +902,6 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata6, dir_path)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata6, dir_path)
-    # model6 = SCVI(adata6, n_latent=n_latent)
-    # model6.train(1, check_val_every_n_epoch=1)
 
     # try only cont - missing the categ cov
     adata7 = synthetic_iid(n_genes=110)
@@ -916,8 +910,6 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata7, dir_path)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata7, dir_path)
-    # model7 = SCVI(adata7, n_latent=n_latent)
-    # model7.train(1, check_val_every_n_epoch=1)
 
     # try also additional categ cov - it expects cont1
     adata8 = synthetic_iid(n_genes=110)
@@ -928,8 +920,6 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata8, dir_path)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata8, dir_path)
-    # model8 = SCVI(adata8, n_latent=n_latent)
-    # model8.train(1, check_val_every_n_epoch=1)
 
     # try also additional categ cov - it works
     adata9 = synthetic_iid(n_genes=110)

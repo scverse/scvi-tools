@@ -49,6 +49,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _is_out_of_memory_error(err: BaseException) -> bool:
+    """Whether ``err`` is an accelerator / host out-of-memory error."""
+    oom_cls = getattr(torch, "OutOfMemoryError", None)
+    if oom_cls is not None and isinstance(err, oom_cls):
+        return True
+    return isinstance(err, RuntimeError) and "out of memory" in str(err).lower()
+
+
 DEFAULT_TRAIN_KWARGS = {
     "max_epochs": 100,
     "early_stopping": True,
@@ -135,14 +143,6 @@ class MRVI(
     def __init__(self, adata: AnnData | None = None, registry: dict | None = None, **model_kwargs):
         super().__init__(adata, registry)
 
-        warnings.warn(
-            "You are using the Torch Version of MrVI, starting v1.4.3, "
-            "This will become the default version of MrVI instead of the Jax backend version, "
-            "which will be removed in v1.5",
-            DeprecationWarning,
-            stacklevel=settings.warnings_stacklevel,
-        )
-
         n_batch = self.summary_stats.n_batch
         n_labels = self.summary_stats.n_labels
         n_sample = self.summary_stats.n_sample
@@ -168,7 +168,6 @@ class MRVI(
             self.n_obs_per_sample = self.registry["field_registries"][
                 f"{REGISTRY_KEYS.SAMPLE_KEY}"
             ]["n_obs_per_sample"]["n_obs_per_sample"]
-        self.backend = "torch"
 
         self.module = self._module_cls(
             n_input=self.summary_stats.n_vars,
@@ -515,9 +514,12 @@ class MRVI(
                 def per_sample_inference_fn(cf_sample):
                     return inference_partial(cf_sample=cf_sample)["z"]
 
+                # samples on axis -2, as with ``torch.vmap(..., out_dims=-2)``:
+                # (n_cells, n_samples, n_latent), or (mc_samples, n_cells, n_samples, n_latent)
                 return torch.stack(
-                    [per_sample_inference_fn(cf_sample=cf_sample_i) for cf_sample_i in cf_sample]
-                ).permute(1, 0, 2)  # (n_cells, n_samples, n_latent)
+                    [per_sample_inference_fn(cf_sample=cf_sample_i) for cf_sample_i in cf_sample],
+                    dim=-2,
+                )
 
         ungrouped_data_arrs = {}
         grouped_data_arrs = {}
@@ -552,7 +554,7 @@ class MRVI(
                         use_mean=True,
                     )
                 except RuntimeError as e:
-                    if use_vmap:
+                    if use_vmap and _is_out_of_memory_error(e):
                         raise RuntimeError("Out of memory. Try setting use_vmap=False.") from e
                     else:
                         raise e
@@ -956,7 +958,6 @@ class MRVI(
 
             inference_inputs = self.module._get_inference_input(tensor)
             inference_inputs["use_mean"] = use_mean
-            # inference_inputs["sample_index"] = tensor["ind_x"]
             outputs = self.module.inference(**inference_inputs)
 
             qu_locs.append(outputs["qu"].loc)
@@ -1211,7 +1212,7 @@ class MRVI(
             log_probs_s = rowwise_max_excluding_diagonal(in_max_comp_log_probs)
 
             log_probs_ = []
-            n_splits = adata.n_obs // batch_size
+            n_splits = max(1, adata.n_obs // batch_size)
             for u_rep in np.array_split(adata.obsm["U"], n_splits):
                 u_rep_tensor = torch.tensor(
                     u_rep,
@@ -1380,7 +1381,6 @@ class MRVI(
             iter_ndarray=True,
         )
         n_sample = self.summary_stats.n_sample
-        # vars_in = {"params": self.module.params, **self.module.state}
 
         sample_mask = (
             np.isin(self.sample_order, sample_subset)
@@ -1637,7 +1637,7 @@ class MRVI(
                     mc_samples=mc_samples,
                 )
             except RuntimeError as e:
-                if use_vmap:
+                if use_vmap and _is_out_of_memory_error(e):
                     raise RuntimeError("Out of memory. Try setting use_vmap=False.") from e
                 else:
                     raise e
@@ -1764,7 +1764,13 @@ class MRVI(
         sample_info = self.sample_info.iloc[sample_mask]
         for sample_cov_key in tqdm(sample_cov_keys):
             cov = sample_info[sample_cov_key]
-            if (cov.dtype == str) or (cov.dtype == "category"):
+            is_categorical = isinstance(cov.dtype, pd.CategoricalDtype)
+            is_string = not is_categorical and pd.api.types.is_string_dtype(cov)
+            if is_string:
+                # Plain string columns (``object`` or pandas string dtype) are categorical
+                # covariates as well.
+                cov = cov.astype("category")
+            if is_categorical or is_string:
                 cov = cov.cat.remove_unused_categories()
                 cov = get_dummies(cov, drop_first=True)
                 cov_names = np.array([f"{sample_cov_key}_{col}" for col in cov.columns])

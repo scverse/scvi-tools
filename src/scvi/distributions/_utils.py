@@ -9,6 +9,25 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+def _param_repr(self) -> str:
+    """``__repr__`` for distributions listing their parameters.
+
+    Scalar parameters are shown by value, tensors by size; parameters that are ``None``
+    are omitted. Assigned as ``__repr__`` (not inherited) so it does not appear among the
+    documented base classes.
+    """
+    param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
+    args_string = ", ".join(
+        [
+            f"{p}: "
+            f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
+            for p in param_names
+            if self.__dict__[p] is not None
+        ]
+    )
+    return self.__class__.__name__ + "(" + args_string + ")"
+
+
 @cache
 def _mps_supports(op: Callable[[torch.Tensor], torch.Tensor]) -> bool:
     """Whether ``op`` has an MPS kernel in the torch build in use.

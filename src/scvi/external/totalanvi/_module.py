@@ -311,7 +311,6 @@ class TOTALANVAE(SupervisedModuleClass, TOTALVAE):
         x = tensors[REGISTRY_KEYS.X_KEY]
         batch_index = tensors[REGISTRY_KEYS.BATCH_KEY]
         panel_index = tensors[self.panel_key]
-        label_index = tensors[REGISTRY_KEYS.LABELS_KEY]
         y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
 
         # Enumerate choices of label
@@ -398,14 +397,6 @@ class TOTALANVAE(SupervisedModuleClass, TOTALVAE):
             (loss_z1_unweight).view(self.n_labels, -1).t() * probs
         ).sum(dim=1)
 
-        torch.stack(
-            [
-                torch.nn.functional.one_hot(y_i, self.n_labels)
-                if y_i < self.n_labels
-                else probs[i, :]
-                for i, y_i in enumerate(label_index.squeeze(-1))
-            ]
-        )
         kl_divergence = (kl_divergence_z2.view(self.n_labels, -1).t() * probs).sum(dim=1)
         kl_locals["kl_divergence"] = kl_divergence
         kl_divergence_class = kl(

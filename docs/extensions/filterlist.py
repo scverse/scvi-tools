@@ -10,7 +10,6 @@ import json
 # Here we define the order of the model groups
 # as they should appear in the list
 GROUP_ORDER = [
-    "Quick start",
     "scRNA-seq",
     "ATAC-seq",
     "scBS-seq",
@@ -27,13 +26,9 @@ GROUP_ORDER = [
 class cardnode(nodes.container, nodes.Element):
     """A custom node representing a card in the documentation."""
 
-    pass
-
 
 class listnode(nodes.General, nodes.Element):
     """A custom node representing a list of cards in the documentation."""
-
-    pass
 
 
 def visit_card_node(self, node):
