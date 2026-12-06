@@ -69,7 +69,8 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   quantiles for every model, and `coefficient_of_variation` overwrote the stored samples {pr}`4139`.
 
 - {class}`scvi.external.MRVI`: sampled and normalised sample distances with `use_vmap=False`
-  failed; any `RuntimeError` was reported as out of memory; string-typed covariates failed in the
+  failed, and local sample representations and distances with `use_vmap=True` failed on CUDA;
+  any `RuntimeError` was reported as out of memory; string-typed covariates failed in the
   design matrix; `get_outlier_cell_sample_pairs` failed when `batch_size` exceeded the number of
   cells; and the expired deprecation warning on initialisation was removed {pr}`4139`.
 
