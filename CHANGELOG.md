@@ -29,6 +29,7 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   `validate_args=True`, as {class}`~scvi.distributions.NegativeBinomial` already did; the negative
   binomial log-likelihoods take fewer passes over memory and compute `lgamma(theta)` before
   broadcasting; and `compile=True` no longer breaks the graph in `VAE.loss` {pr}`4138`.
+
 - Faster downstream methods with lower peak memory: posterior samples are averaged on the device
   and written into a preallocated output in `get_normalized_expression` and
   `get_likelihood_parameters`; the encoder runs once per minibatch for a list of
@@ -38,14 +39,17 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   `get_marginal_ll` evaluates several Monte Carlo samples per pass on CUDA for
   {class}`scvi.model.SCVI` and {class}`scvi.model.LinearSCVI`. Seeded results of these methods
   change, with the same distribution {pr}`4138`.
+
 - Faster data loading: non-CSR sparse matrices are converted to CSR once instead of being sliced
   every minibatch, covariate data frames are converted to arrays once, the semi-supervised loader
   groups labels in one pass and no longer keeps every labelled minibatch in memory, and
   {func}`scvi.data.poisson_gene_selection` uses the closed form of its zero-enrichment probability
   instead of Monte Carlo sampling, so its result is now deterministic {pr}`4138`.
+
 - Faster, lower-memory {class}`scvi.external.MRVI` (distances, differential expression and
   abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
   {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
+
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, FAQ),
   Reference (API, models) and Project, with a new citation page.
