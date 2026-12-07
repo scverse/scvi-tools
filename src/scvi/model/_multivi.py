@@ -1040,7 +1040,6 @@ class MULTIVI(
             if n_samples > 1:
                 py_mixing = torch.stack(n_samples * [py_mixing])
             for b in track(transform_batch, disable=silent):
-                # generative_kwargs = dict(transform_batch=b)
                 generative_kwargs = {"use_z_mean": use_z_mean, "transform_batch": b}
                 inference_kwargs = {"n_samples": n_samples}
                 _, generative_outputs = self.module.forward(
@@ -1092,7 +1091,10 @@ class MULTIVI(
         protein_names_uns_key: str | None = None,
         **kwargs,
     ):
-        """%(summary)s.
+        """Not supported: MULTIVI requires MuData, use :meth:`~scvi.model.MULTIVI.setup_mudata`.
+
+        AnnData input was deprecated in scvi-tools 1.4. This method used to warn and do nothing;
+        it now raises.
 
         Parameters
         ----------
@@ -1108,12 +1110,16 @@ class MULTIVI(
             key in `adata.uns` for protein names. If None, will use the column names of
             `adata.obsm[protein_expression_obsm_key]` if it is a DataFrame, else will assign
             sequential names to proteins.
+
+        Raises
+        ------
+        NotImplementedError
+            Always.
         """
-        warnings.warn(
-            "MULTIVI is supposed to work with MuData. the use of anndata is "
-            "deprecated starting in scvi-tools 1.4. Please use setup_mudata",
-            DeprecationWarning,
-            stacklevel=settings.warnings_stacklevel,
+        raise NotImplementedError(
+            "MULTIVI does not support AnnData input (deprecated since scvi-tools 1.4). Combine "
+            "the modalities into a MuData object and call `scvi.model.MULTIVI.setup_mudata` "
+            "instead."
         )
 
     def _check_adata_modality_weights(self, adata):

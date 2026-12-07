@@ -207,7 +207,6 @@ def run_test_for_model_with_minified_mudata(
     assert model.adata.var_names.equals(mdata_orig.var_names)
     assert model.adata.var.equals(mdata_orig.var)
     assert model.adata.varm.keys() == mdata_orig.varm.keys()
-    # np.testing.assert_array_equal(model.adata.varm["my_varm"], mdata_orig.varm["my_varm"])
 
 
 def assert_approx_equal(a, b):

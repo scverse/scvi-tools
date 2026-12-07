@@ -24,6 +24,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _get_minibatch_size(tensors) -> int | None:
+    """Number of observations in a minibatch of tensors, ``None`` if it cannot be determined."""
+    if not isinstance(tensors, dict):
+        return None
+    for value in tensors.values():
+        if isinstance(value, torch.Tensor) and value.ndim > 0:
+            return int(value.shape[0])
+    return None
+
+
 class VAEMixin:
     """Universal variational auto-encoder (VAE) methods."""
 
@@ -153,7 +163,7 @@ class VAEMixin:
         -----
         This is not the negative log-likelihood, so higher is better.
         """
-        from numpy import mean
+        from numpy import average, mean
 
         if not hasattr(self.module, "marginal_ll"):
             raise NotImplementedError(
@@ -179,15 +189,25 @@ class VAEMixin:
                         stacklevel=settings.warnings_stacklevel,
                     )
 
-        log_likelihoods: list[float | Tensor] = [
-            self.module.marginal_ll(
-                tensors, n_mc_samples=n_mc_samples, return_mean=return_mean, **kwargs
+        log_likelihoods: list[float | Tensor] = []
+        n_obs_per_minibatch: list[int | None] = []
+        for tensors in dataloader:
+            log_likelihoods.append(
+                self.module.marginal_ll(
+                    tensors, n_mc_samples=n_mc_samples, return_mean=return_mean, **kwargs
+                )
             )
-            for tensors in dataloader
-        ]
+            n_obs_per_minibatch.append(_get_minibatch_size(tensors))
 
         if return_mean:
-            return mean(log_likelihoods)
+            if any(n is None for n in n_obs_per_minibatch):
+                return mean(log_likelihoods)
+            # weight minibatch means by their size, the last minibatch is usually smaller
+            try:
+                values = [float(ll) for ll in log_likelihoods]
+            except (TypeError, ValueError):
+                return mean(log_likelihoods)
+            return average(values, weights=n_obs_per_minibatch)
         else:
             return torch.cat(log_likelihoods, dim=0)
 
@@ -502,7 +522,6 @@ class VAEMixin:
                 index=np.arange(us.shape[0]),
                 columns=unique_samples,
             )
-            self._da_log_probs = log_probs_df
             return log_probs_df
 
         adata = self._validate_anndata(adata)

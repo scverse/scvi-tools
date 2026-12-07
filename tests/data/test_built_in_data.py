@@ -18,6 +18,8 @@ def test_pbmc_dataset(save_path: str):
     assert dataset.obs_names.is_unique
     # counts must come from the run the metadata row describes
     assert (dataset.obs["batch"].to_numpy() == dataset.obsm["design"]["batchpbmc4k"]).all()
+    # gene symbols are kept so tutorials can use them as var_names
+    assert "gene_symbols" in dataset.var
     unsupervised_training_one_epoch(dataset)
 
 

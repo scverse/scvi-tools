@@ -125,6 +125,18 @@ def get_n_latent_heuristic(n_vars: int, latent_max: int = 20, latent_min: int = 
 
 
 def clip_lfc_factory(min_lfc: float, max_lfc: float, pseudocount=0):
+    """Build a log2 fold-change function that clips both inputs to ``[min_lfc, max_lfc]``.
+
+    ``pseudocount`` has no effect. Passing a non-zero value emits a ``FutureWarning``;
+    the parameter will be removed in scvi-tools 1.6.
+    """
+    if pseudocount != 0:
+        warnings.warn(
+            "`pseudocount` has no effect and will be removed in scvi-tools 1.6.",
+            FutureWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
+
     def clip_lfc(x, y, pseudocount=pseudocount):
         x = np.clip(x, min_lfc, max_lfc)
         y = np.clip(y, min_lfc, max_lfc)

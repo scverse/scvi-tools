@@ -5,9 +5,7 @@ from collections.abc import Callable, Sequence
 from typing import Literal
 
 import numpy as np
-import pandas as pd
 import torch
-from scipy.sparse import issparse
 from sklearn.covariance import EllipticEnvelope
 from sklearn.mixture import GaussianMixture
 
@@ -715,29 +713,3 @@ def describe_continuous_distrib(
         dist_props[f"confidence_interval_{conf_str}_max"] = interval_max
 
     return dist_props
-
-
-def save_cluster_xlsx(filepath: str, de_results: list[pd.DataFrame], cluster_names: list):
-    """Saves multi-clusters DE in a xlsx sheet.
-
-    Parameters
-    ----------
-    filepath
-        xlsx save path
-    de_results
-        list of pandas Dataframes for each cluster
-    cluster_names
-        list of cluster names
-
-    """
-    writer = pd.ExcelWriter(filepath, engine="xlsxwriter")
-    for i, x in enumerate(cluster_names):
-        de_results[i].to_excel(writer, sheet_name=str(x))
-    writer.close()
-
-
-def densify(arr):
-    """Densify a sparse array."""
-    if issparse(arr):
-        return np.asarray(arr.todense()).squeeze()
-    return arr

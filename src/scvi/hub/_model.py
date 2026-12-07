@@ -588,8 +588,8 @@ class HubModel:
         Reads if it exists. Otherwise, this is a no-op.
         """
         if os.path.isfile(self._mudata_path):
-            logger.info("Reading adata...")
-            self._adata = anndata.read_h5ad(self._mudata_path)
+            logger.info("Reading mudata...")
+            self._adata = mudata.read_h5mu(self._mudata_path)
         else:
             logger.info("No data found on disk. Skipping...")
 
