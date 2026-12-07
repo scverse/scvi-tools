@@ -296,3 +296,27 @@ def test_log_nb_positive_matches_eps_stabilised_formula_below_eps(theta_value, m
     (grad_actual,) = torch.autograd.grad(actual.sum(), mu)
     (grad_expected,) = torch.autograd.grad(expected.sum(), mu)
     torch.testing.assert_close(grad_actual, grad_expected, rtol=1e-6, atol=1e-12)
+
+
+@pytest.mark.parametrize("fn", ["zinb", "nb", "mixture"])
+def test_log_fn_has_no_effect_and_warns(fn):
+    import warnings
+
+    from scvi.distributions._negative_binomial import log_zinb_positive
+
+    torch.manual_seed(0)
+    x = torch.randint(0, 10, (4, 3)).float()
+    mu = torch.rand(4, 3) + 0.5
+    theta = torch.rand(4, 3) + 0.5
+    pi = torch.randn(4, 3)
+    calls = {
+        "zinb": lambda **kw: log_zinb_positive(x, mu, theta, pi, **kw),
+        "nb": lambda **kw: log_nb_positive(x, mu, theta, **kw),
+        "mixture": lambda **kw: log_mixture_nb(x, mu, mu + 1, theta, theta, pi, **kw),
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        expected = calls[fn]()
+    with pytest.warns(FutureWarning, match="`log_fn` has no effect"):
+        result = calls[fn](log_fn=torch.log2)
+    torch.testing.assert_close(result, expected)

@@ -607,3 +607,9 @@ def test_multivi_rna_protein_only_trains_on_mps():
     )
     model = MULTIVI(mdata, n_latent=5)
     model.train(max_epochs=1, accelerator="mps")
+
+
+def test_multivi_setup_anndata_raises():
+    adata = synthetic_iid()
+    with pytest.raises(NotImplementedError, match="setup_mudata"):
+        MULTIVI.setup_anndata(adata, batch_key="batch")

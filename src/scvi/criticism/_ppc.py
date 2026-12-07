@@ -202,9 +202,9 @@ class PosteriorPredictiveCheck:
             # we use a trick to compute the std to speed it up: std = E[X^2] - E[X]^2
             # a square followed by a sqrt is ok here because
             # this is counts data (no negative values)
-            self.samples_dataset = self.samples_dataset**2
-            std = (self.samples_dataset.mean(dim=dim, skipna=False) - mean**2) ** 0.5
-            self.samples_dataset = self.samples_dataset**0.5
+            # the stored samples are left untouched
+            mean_sq = (self.samples_dataset**2).mean(dim=dim, skipna=False)
+            std = (mean_sq - mean**2) ** 0.5
 
             # now compute the CV
         cv = std / mean
@@ -263,8 +263,8 @@ class PosteriorPredictiveCheck:
                 start = interval[0]
                 end = interval[1]
                 true_width = ps[end] - ps[start]
-                greater_than = (quants[DATA_VAR_RAW] >= quants.model1.isel(quantile=start)).data
-                less_than = (quants[DATA_VAR_RAW] <= quants.model1.isel(quantile=end)).data
+                greater_than = (quants[DATA_VAR_RAW] >= quants[model].isel(quantile=start)).data
+                less_than = (quants[DATA_VAR_RAW] <= quants[model].isel(quantile=end)).data
                 # Logical and
                 ci = greater_than * less_than
                 pci_features = ci.mean()

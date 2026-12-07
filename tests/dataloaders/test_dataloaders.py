@@ -239,7 +239,6 @@ def test_anncollection(save_path: str):
     model.train(max_epochs=1)
 
     latent = model.get_latent_representation()
-    # collection_adapter_query.obsm["X_scanVI"] = latent
     print(latent.shape)
 
     predictions, attributions = model.predict(collection_adapter, ig_interpretability=True)

@@ -647,7 +647,7 @@ class ContrastiveVI(BaseModelClass):
                 return exprs[expression_type]
             else:
                 if indices is None:
-                    indices = np.arange(adata.n_obs)
+                    indices = np.arange(self._validate_anndata(adata).n_obs)
                 if set(indices).issubset(set(indices_to_return_salient)):
                     return exprs["salient"]
                 else:

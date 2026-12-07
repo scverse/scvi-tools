@@ -543,8 +543,9 @@ class TOTALVI(
                 if library_size == "latent":
                     px_scale += generative_outputs["px_"]["rate"].cpu()[..., gene_mask]
                 else:
-                    px_scale += generative_outputs["px_"]["scale"].cpu()[..., gene_mask]
-                    px_scale *= library_size
+                    px_scale += (
+                        generative_outputs["px_"]["scale"].cpu()[..., gene_mask] * library_size
+                    )
 
                 py_ = generative_outputs["py_"]
                 py_rate = (

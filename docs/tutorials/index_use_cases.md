@@ -3,12 +3,27 @@
 ```{toctree}
 :maxdepth: 1
 
+notebooks/quick_start/data_loading
 notebooks/use_cases/preprocessing
 notebooks/use_cases/autotune_scvi
 notebooks/use_cases/minification
 notebooks/use_cases/interpretability
 notebooks/use_cases/multiGPU
 notebooks/use_cases/VIVS_niche_gene_selection
+```
+
+```{customcard}
+:path: notebooks/quick_start/data_loading
+:tags: Dev
+
+Load, preprocess, and register data for use with scvi-tools
+```
+
+```{customcard}
+:path: notebooks/quick_start/api_overview
+:tags: Analysis, Differential-comparison, Dimensionality-reduction, Removal-of-variance, Dev, Integration
+
+Go through the typical steps of an scvi-tools workflow
 ```
 
 ```{customcard}
