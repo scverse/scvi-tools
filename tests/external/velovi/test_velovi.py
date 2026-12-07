@@ -63,3 +63,21 @@ def test_generative_dirichlet_stays_on_mps():
     outputs = module.generative(z, gamma, beta, alpha, alpha_1, lambda_alpha)
     assert outputs["px_pi"].device.type == "mps"
     assert outputs["px_pi"].shape == (8, n_input, 4)
+
+
+def test_velovi_gene_list():
+    """``gene_list`` subsets velocities, also when clipping and in directional uncertainty."""
+    adata = synthetic_iid()
+    adata.layers["spliced"] = adata.X.copy()
+    adata.layers["unspliced"] = adata.X.copy()
+    VELOVI.setup_anndata(adata, unspliced_layer="unspliced", spliced_layer="spliced")
+    model = VELOVI(adata, n_latent=5)
+    model.train(1, train_size=0.5)
+    genes = list(adata.var_names[:10])
+    velo = model.get_velocity(gene_list=genes)
+    assert velo.shape == (adata.n_obs, 10)
+    assert list(velo.columns) == genes
+    velo_samples = model.get_velocity(gene_list=genes, n_samples=3, return_mean=False)
+    assert velo_samples.shape == (3, adata.n_obs, 10)
+    df, _ = model.get_directional_uncertainty(gene_list=genes, n_samples=3, n_jobs=1)
+    assert df.shape[0] == adata.n_obs

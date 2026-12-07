@@ -53,29 +53,11 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   The Colab launch button on tutorial pages, the download and full screen buttons,
   and the tutorial filters are kept {pr}`4091`.
 
+- The "Data loading and preparation" tutorial moved from the "Quick start" section to the top of
+  "Common Modelling Use Cases", and the single-tutorial "Quick start" section was removed {pr}`4139`.
+
 #### Fixed
 
-- {func}`scvi.data.pbmc_dataset` keeps `adata.var["gene_symbols"]` again; it was dropped since
-  1.5.1 when the two 10x runs were joined with {func}`anndata.concat` {pr}`4138`.
-- {meth}`scvi.model.TOTALVI.get_normalized_expression` applied `library_size` once per transform
-  batch instead of once {pr}`4138`.
-- `get_marginal_ll` with `return_mean=True` now weights each minibatch by its size {pr}`4138`.
-- {class}`scvi.criticism.PosteriorPredictiveCheck`: `calibration_error` used the first model's
-  quantiles for every model, and `coefficient_of_variation` overwrote the stored samples
-  {pr}`4138`.
-- {class}`scvi.external.MRVI`: sampled and normalised sample distances, and the `use_vmap=False`
-  sampled path, failed; any `RuntimeError` was reported as out of memory; string-typed covariates
-  failed in the design matrix; `get_outlier_cell_sample_pairs` failed on small data; and the
-  expired JAX deprecation warning was removed {pr}`4138`.
-- {meth}`scvi.external.METHYLVI.get_specific_normalized_methylation` ignored `transform_batch`, so
-  batch correction in differential methylation had no effect {pr}`4138`.
-- {class}`scvi.external.VELOVI.get_directional_uncertainty` failed with `gene_list`, and
-  {meth}`scvi.external.ContrastiveVI.get_specific_normalized_expression` failed with
-  `adata=None` {pr}`4138`.
-- The {class}`scvi.model.AUTOZI` summary was never shown, and `scvi.module.base.VampPrior.get_prior`
-  failed with more than one categorical covariate {pr}`4138`.
-- `AnnTorchDataset` silently reused the previous key's data for an unsupported data type; it now
-  raises {pr}`4138`.
 - Fix float32 loss of precision in the gradient of the negative binomial log-likelihood with respect
   to `mu` in `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb` (and hence
   {class}`scvi.distributions.NegativeBinomial`,
@@ -88,41 +70,77 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   shared `theta`, `log_mixture_nb` now also adds the `lgamma` normalizer after the `logsumexp`, so
   the mixture weights no longer collapse for large counts. `log_mixture_nb` also now forwards `eps`,
   `log_fn` and `lgamma_fn` when `theta_2` is given, {pr}`4087`.
+
 - Add `include_protein_efficiency` to {meth}`scvi.model.TOTALVI.get_normalized_expression` to
   optionally include it in the normalized protein expression (default unchanged), {pr}`4033`.
+
 - Fix {attr}`scvi.hub.HubModel.model` for models in `scvi.external`, such as the
   {class}`scvi.external.RNAStereoscope` references on the scvi-tools Hugging Face Hub, which failed
   with ``AttributeError: module 'scvi.model' has no attribute 'RNAStereoscope'``.
   {meth}`scvi.hub.HubMetadata.from_dir` and {meth}`scvi.hub.HubModelCardHelper.from_dir` now infer
   `model_parent_module` from the model class when it is not given, and loading falls back to
   `scvi.external` for models already uploaded with `scvi.model` recorded as parent {pr}`4122`.
+
 - Fix {meth}`scvi.external.VIVS.get_gene_groupings` and
   {meth}`scvi.external.VIVS.get_hier_importance` failing with
   ``ModuleNotFoundError: Please install ['fastcluster'] to use this functionality`` unless
   `fastcluster`, which is only part of the `optional` extra, was installed. The linkage now falls
   back to {func}`scipy.cluster.hierarchy.linkage`, which gives the same clustering up to the order
   of tied merges; `fastcluster` is still used when it is installed. {pr}`4124`.
+
+- {func}`scvi.data.pbmc_dataset` keeps `adata.var["gene_symbols"]` again; it was dropped since
+  1.5.1 when the two 10x runs were joined with {func}`anndata.concat` {pr}`4139`.
+
+- {meth}`scvi.model.TOTALVI.get_normalized_expression` applied `library_size` once per transform
+  batch instead of once {pr}`4139`.
+
+- `get_marginal_ll` with `return_mean=True` now weights each minibatch by its size {pr}`4139`.
+
+- {class}`scvi.criticism.PosteriorPredictiveCheck`: `calibration_error` used the first model's
+  quantiles for every model, and `coefficient_of_variation` overwrote the stored samples {pr}`4139`.
+
+- {class}`scvi.external.MRVI`: sampled and normalised sample distances with `use_vmap=False`
+  failed, and local sample representations and distances with `use_vmap=True` failed on CUDA;
+  any `RuntimeError` was reported as out of memory; string-typed covariates failed in the
+  design matrix; `get_outlier_cell_sample_pairs` failed when `batch_size` exceeded the number of
+  cells; and the expired deprecation warning on initialisation was removed {pr}`4139`.
+
+- {meth}`scvi.external.METHYLVI.get_specific_normalized_methylation` ignored `transform_batch`, so
+  batch correction in differential methylation had no effect; a `None` entry in `transform_batch`
+  now decodes with the observed batch {pr}`4139`.
+
+- {meth}`scvi.external.VELOVI.get_velocity` (and hence `get_directional_uncertainty`) failed with
+  `gene_list`, and {meth}`scvi.external.ContrastiveVI.get_specific_normalized_expression` failed
+  with `adata=None` {pr}`4139`.
+
+- The {class}`scvi.model.AUTOZI` summary was never shown, and `scvi.module.base.VampPrior.get_prior`
+  failed with more than one categorical covariate {pr}`4139`.
+
+- `AnnTorchDataset` silently reused the previous key's data for an unsupported data type when dask
+  was installed; it now raises {pr}`4139`.
+
 - {meth}`scvi.hub.HubModel.read_mudata` now reads the `.h5mu` file with
-  {func}`mudata.read_h5mu`; it used `anndata.read_h5ad` and failed {pr}`4138`.
+  {func}`mudata.read_h5mu`; it used `anndata.read_h5ad` and failed {pr}`4139`.
+
 - {meth}`scvi.model.MULTIVI.setup_anndata`, deprecated since 1.4, raises a `NotImplementedError`
   pointing to {meth}`scvi.model.MULTIVI.setup_mudata` instead of warning and registering nothing
-  {pr}`4138`.
+  {pr}`4139`.
 
 #### Deprecated
 
 - `scvi.module.base.Prior`, `GaussianPrior`, `MogPrior` and `VampPrior` are not used by any model
-  and emit a `DeprecationWarning` on instantiation; they will be removed in 1.6 {pr}`4138`.
+  and emit a `DeprecationWarning` on instantiation; they will be removed in 1.6 {pr}`4139`.
 - The `log_fn` argument of `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb`, the
   `pseudocount` argument of `scvi.external.cytovi._utils.clip_lfc_factory`, and the
   `**importance_weighting_kwargs` of {meth}`scvi.external.METHYLVI.get_normalized_methylation` and
   `get_specific_normalized_methylation` never had an effect. Passing them now emits a
-  `FutureWarning`; they will be removed in 1.6 {pr}`4138`.
+  `FutureWarning`; they will be removed in 1.6 {pr}`4139`.
 
 #### Removed
 
 - `TOTALVAE.get_sample_dispersion`, which could not run, and unused private helpers, constants
-  (`METRIC_KEYS.TRAINING_KEY`, `VALIDATION_KEY`, `AUROC_KEY`, `TRUE_LABELS_KEY`, `LOGITS_KEY`) and
-  test artifacts {pr}`4138`.
+  (`METRIC_KEYS.TRAINING_KEY`, `VALIDATION_KEY`, `AUROC_KEY`, `TRUE_LABELS_KEY`, `LOGITS_KEY`),
+  commented-out code and unreferenced test artifacts {pr}`4139`.
 
 ### 1.5.2 (2026-10-28)
 

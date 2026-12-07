@@ -10,7 +10,6 @@ import json
 # Here we define the order of the model groups
 # as they should appear in the list
 GROUP_ORDER = [
-    "Quick start",
     "scRNA-seq",
     "ATAC-seq",
     "scBS-seq",

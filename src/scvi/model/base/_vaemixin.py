@@ -222,7 +222,7 @@ class VAEMixin:
             )
 
         log_likelihoods: list[float | Tensor] = []
-        n_obs_per_minibatch: list[int] = []
+        n_obs_per_minibatch: list[int | None] = []
         for tensors in dataloader:
             log_likelihoods.append(
                 self.module.marginal_ll(
