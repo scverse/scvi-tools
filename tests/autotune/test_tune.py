@@ -382,3 +382,38 @@ def test_run_autotune_scvi_with_scib_batch_correction(save_path: str):
         solver="randomized",
     )
     _assert_no_trial_errors(experiment, "Batch correction")
+
+
+@pytest.mark.autotune
+def test_run_autotune_scvi_with_scib_pcr_comparison(save_path: str):
+    """The PCR comparison metric needs the counts; it used to be NaN because X was all zeros."""
+    import numpy as np
+    from ray import tune
+
+    from scvi.autotune import run_autotune
+
+    settings.logging_dir = save_path
+    adata = synthetic_iid()
+    SCVI.setup_anndata(adata, labels_key="labels", batch_key="batch")
+
+    experiment = run_autotune(
+        SCVI,
+        data=adata,
+        metrics="PCR comparison",
+        mode="max",
+        search_space={
+            "model_params": {"n_hidden": tune.choice([1, 2])},
+            "train_params": {"max_epochs": 2},
+        },
+        num_samples=1,
+        seed=0,
+        scheduler="asha",
+        searcher="hyperopt",
+        resources={"cpu": 1, "gpu": 0},
+        scib_subsample_rows=100,
+        ignore_reinit_error=True,
+        solver="randomized",
+    )
+    _assert_no_trial_errors(experiment, "PCR comparison")
+    for result in experiment.result_grid:
+        assert np.isfinite(result.metrics["PCR comparison"])

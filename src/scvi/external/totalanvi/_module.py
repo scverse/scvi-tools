@@ -419,6 +419,8 @@ class TOTALANVAE(SupervisedModuleClass, TOTALVAE):
                 "z": inference_outputs["z"],
                 "batch": tensors[REGISTRY_KEYS.BATCH_KEY],
                 "labels": tensors[REGISTRY_KEYS.LABELS_KEY],
+                # counts, used for the pre-integration PCA of the scib PCR comparison metric
+                "x": tensors[REGISTRY_KEYS.X_KEY],
             }
         else:
             extra_metrics_payload = {}
