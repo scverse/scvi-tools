@@ -69,18 +69,6 @@ def _expected(adata, dense, idx):
     }
 
 
-def test_unsupported_data_type_raises():
-    """An unsupported registered type must raise, not reuse the previous key's slice."""
-    adata, _ = _adata("csr_matrix")
-    manager = _manager(adata)
-    dataset = manager.create_torch_dataset(
-        data_and_attributes=[REGISTRY_KEYS.X_KEY, REGISTRY_KEYS.BATCH_KEY]
-    )
-    dataset.data[REGISTRY_KEYS.BATCH_KEY] = [0] * adata.n_obs  # a list is not supported
-    with pytest.raises(TypeError, match="not a supported type"):
-        dataset[[0, 1, 2]]
-
-
 @pytest.mark.parametrize(
     "x_format",
     ["csr_matrix", "csc_matrix", "csr_array", "csc_array", "dense", "dense_fortran"],

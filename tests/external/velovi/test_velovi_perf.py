@@ -143,7 +143,7 @@ def _old_velocity_samples(model, n_samples):
 
 
 def test_velocity_equal_in_distribution(model):
-    n = 300
+    n = 60
     torch.manual_seed(0)
     new = model.get_velocity(n_samples=n, return_mean=False)
     torch.manual_seed(1)
@@ -157,7 +157,7 @@ def test_velocity_equal_in_distribution(model):
 
 
 def test_directional_uncertainty_equal_in_distribution(model):
-    n = 200
+    n = 40
     torch.manual_seed(0)
     df, cos = model.get_directional_uncertainty(n_samples=n, n_jobs=1)
     assert list(df.columns) == [

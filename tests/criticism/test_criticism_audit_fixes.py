@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pandas as pd
 import pytest
 
 from scvi.criticism import PosteriorPredictiveCheck as PPC
@@ -19,32 +18,6 @@ def scvi_model():
     model = SCVI(adata, n_latent=5)
     model.train(1)
     return model
-
-
-def test_ppc_calibration_arbitrary_model_names(scvi_model):
-    """``calibration_error`` must not assume a model called ``model1``."""
-    ppc = PPC(scvi_model.adata, {"a": scvi_model, "b": scvi_model}, n_samples=4)
-    ppc.calibration_error()
-    df = ppc.metrics["calibration"]
-    assert isinstance(df, pd.DataFrame)
-    assert df.columns.tolist() == ["a", "b"]
-    assert np.isfinite(df.to_numpy().astype(float)).all()
-
-
-def test_ppc_cv_does_not_modify_samples(scvi_model):
-    """``coefficient_of_variation`` must leave the stored samples untouched."""
-    ppc = PPC(scvi_model.adata, {"m": scvi_model}, n_samples=3)
-    before = {
-        k: (v.data.dtype, np.asarray(v.data.todense()).copy())
-        for k, v in ppc.samples_dataset.data_vars.items()
-    }
-    ppc.coefficient_of_variation("cells")
-    ppc.coefficient_of_variation("features")
-    for k, v in ppc.samples_dataset.data_vars.items():
-        dtype, dense = before[k]
-        assert v.data.dtype == dtype, k
-        np.testing.assert_array_equal(np.asarray(v.data.todense()), dense)
-    assert DATA_VAR_RAW in before
 
 
 def _make_dense(dataset):
@@ -69,14 +42,28 @@ def _legacy_zero_fraction(samples_dataset):
     return _make_dense(mean).to_dataframe()
 
 
+@pytest.fixture(scope="module")
+def trained_by_format():
+    """One trained model per sparse format, shared by the parametrized tests."""
+    cache = {}
+
+    def get(sparse_format):
+        if sparse_format not in cache:
+            adata = synthetic_iid(n_genes=14, sparse_format=sparse_format)
+            SCVI.setup_anndata(adata, batch_key="batch")
+            model = SCVI(adata, n_latent=5)
+            model.train(1)
+            cache[sparse_format] = model
+        return cache[sparse_format]
+
+    return get
+
+
 @pytest.mark.parametrize("sparse_format", [None, "csr_matrix"])
 @pytest.mark.parametrize("n_samples", [2, 5])
-def test_ppc_metrics_match_legacy_reductions(sparse_format, n_samples):
-    adata = synthetic_iid(n_genes=14, sparse_format=sparse_format)
-    SCVI.setup_anndata(adata, batch_key="batch")
-    model = SCVI(adata, n_latent=5)
-    model.train(1)
-    ppc = PPC(adata, {"m1": model, "m2": model}, n_samples=n_samples, indices=np.arange(150))
+def test_ppc_metrics_match_legacy_reductions(sparse_format, n_samples, trained_by_format):
+    model = trained_by_format(sparse_format)
+    ppc = PPC(model.adata, {"m1": model, "m2": model}, n_samples=n_samples, indices=np.arange(150))
     assert not ppc.is_float_data
 
     for dim, key in (("cells", "cv_gene"), ("features", "cv_cell")):

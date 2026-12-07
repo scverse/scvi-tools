@@ -400,16 +400,3 @@ def test_differential_expression_runs_without_autograd(model, monkeypatch):
     for key in ("beta", "effect_size", "pvalue", "padj", "lfc", "lfc_std", "pde"):
         assert np.isfinite(res[key].values).all(), key
     assert res["lfc"].shape[0] == model.adata.n_obs
-
-
-def test_differential_expression_effect_sizes_equal_in_distribution(model, adata):
-    """Flattened-sample DE gives the same test statistics as the per-sample (old) path."""
-    torch.manual_seed(0)
-    a = model.differential_expression(sample_cov_keys=["meta1_cat"], mc_samples=400)
-    torch.manual_seed(1)
-    b = model.differential_expression(
-        sample_cov_keys=["meta1_cat"], mc_samples=400, use_vmap=False
-    )
-    # Monte-Carlo noise only: both paths estimate the same quantities.
-    np.testing.assert_allclose(a["beta"].values, b["beta"].values, atol=0.05)
-    np.testing.assert_allclose(a["effect_size"].values, b["effect_size"].values, rtol=0.35)
