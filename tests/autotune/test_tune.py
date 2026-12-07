@@ -7,6 +7,15 @@ from scvi.external import TOTALANVI
 from scvi.model import MULTIVI, SCANVI, SCVI, TOTALVI
 
 
+def _assert_no_trial_errors(experiment, metric: str | None = None):
+    """Ray catches exceptions raised inside a trial, so check every trial explicitly."""
+    errors = [result.error for result in experiment.result_grid if result.error is not None]
+    assert not errors, f"autotune trials failed: {errors}"
+    if metric is not None:
+        for result in experiment.result_grid:
+            assert metric in result.metrics, f"`{metric}` not reported: {result.metrics}"
+
+
 @pytest.mark.autotune
 @pytest.mark.parametrize("save_checkpoints", [True, False])
 @pytest.mark.parametrize("metric", ["elbo_validation"])
@@ -234,6 +243,7 @@ def test_run_autotune_scvi_with_scib_adata(model_cls, metric: str, solver: str, 
     assert isinstance(experiment, AutotuneExperiment)
     assert hasattr(experiment, "result_grid")
     assert isinstance(experiment.result_grid, ResultGrid)
+    _assert_no_trial_errors(experiment, metric)
 
 
 @pytest.mark.autotune
@@ -291,6 +301,7 @@ def test_run_autotune_scvi_with_scib_mdata(model_cls, metric: str, solver: str, 
     assert isinstance(experiment, AutotuneExperiment)
     assert hasattr(experiment, "result_grid")
     assert isinstance(experiment.result_grid, ResultGrid)
+    _assert_no_trial_errors(experiment, metric)
 
 
 @pytest.mark.autotune
@@ -334,3 +345,40 @@ def test_run_autotune_scvi_with_scib_ext_indices(metric: str, save_path: str):
     assert isinstance(experiment, AutotuneExperiment)
     assert hasattr(experiment, "result_grid")
     assert isinstance(experiment.result_grid, ResultGrid)
+    _assert_no_trial_errors(experiment, metric)
+
+
+@pytest.mark.autotune
+def test_run_autotune_scvi_with_scib_batch_correction(save_path: str):
+    """Regression test for the scib autotune tutorial call.
+
+    The scib reporter used to read the training plan from ``trainer.callbacks[0]``, which broke
+    once the training plan inserted its own callback at position 0.
+    """
+    from ray import tune
+
+    from scvi.autotune import run_autotune
+
+    settings.logging_dir = save_path
+    adata = synthetic_iid()
+    SCVI.setup_anndata(adata, labels_key="labels", batch_key="batch")
+
+    experiment = run_autotune(
+        SCVI,
+        data=adata,
+        metrics="Batch correction",
+        mode="max",
+        search_space={
+            "model_params": {"n_hidden": tune.choice([1, 2])},
+            "train_params": {"max_epochs": 1},
+        },
+        num_samples=1,
+        seed=0,
+        scheduler="asha",
+        searcher="hyperopt",
+        resources={"cpu": 1, "gpu": 0},
+        scib_subsample_rows=100,
+        ignore_reinit_error=True,
+        solver="randomized",
+    )
+    _assert_no_trial_errors(experiment, "Batch correction")
