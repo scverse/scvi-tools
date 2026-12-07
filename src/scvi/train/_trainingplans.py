@@ -595,53 +595,37 @@ class TrainingPlan(pl.LightningModule):
                 )
 
     def prepare_scib_autotune(self, loss_outputs, stage):
-        # this function is used only for the purpose of scib autotune
-        # and adds overhead of time and memory thus used only when needed
-        if self.trainer.callbacks is not None and len(self.trainer.callbacks) > 0:
-            if (
-                sum(
-                    [
-                        "Scib" in x
-                        for x in [cls.__class__.__name__ for cls in self.trainer.callbacks]
-                    ]
-                )
-                > 0
-            ):
-                z = loss_outputs["z"].detach().cpu()
-                batch = loss_outputs["batch"].detach().cpu().squeeze()
-                labels = loss_outputs["labels"].detach().cpu().squeeze()
+        """Collect the per-cell outputs of the current epoch for the scib-metrics autotune.
 
-                # next part is for the usage of scib-metrics autotune
-                if (
-                    not hasattr(self, "_" + stage + "_epoch_outputs")
-                    or getattr(self, "_" + stage + "_epoch_outputs") is None
-                ):
-                    setattr(
-                        self,
-                        "_" + stage + "_epoch_outputs",
-                        {
-                            # "x": x,
-                            "z": z,
-                            "batch": batch,
-                            "labels": labels,
-                        },
-                    )
-                else:
-                    setattr(
-                        self,
-                        "_" + stage + "_epoch_outputs",
-                        {
-                            "z": torch.cat(
-                                [getattr(self, "_" + stage + "_epoch_outputs")["z"], z]
-                            ),
-                            "batch": torch.cat(
-                                [getattr(self, "_" + stage + "_epoch_outputs")["batch"], batch]
-                            ),
-                            "labels": torch.cat(
-                                [getattr(self, "_" + stage + "_epoch_outputs")["labels"], labels]
-                            ),
-                        },
-                    )
+        Only used by the scib-metrics autotune reporter. It costs time and memory, so it runs only
+        when a scib callback is attached to the trainer.
+        """
+        callbacks = getattr(self.trainer, "callbacks", None) or []
+        if not any("Scib" in type(callback).__name__ for callback in callbacks):
+            return
+        # Lightning's sanity-check validation is not an epoch and is never reported.
+        if self.trainer.sanity_checking:
+            return
+
+        attr = "_" + stage + "_epoch_outputs"
+        outputs = getattr(self, attr, None)
+        # Keep only the current epoch: the reporter scores the latest epoch, and accumulating
+        # across epochs would mix embeddings from earlier epochs and grow memory every epoch.
+        if outputs is None or outputs.get("epoch") != self.current_epoch:
+            outputs = {"epoch": self.current_epoch, "z": [], "batch": [], "labels": [], "x": []}
+            setattr(self, attr, outputs)
+
+        outputs["z"].append(loss_outputs["z"].detach().cpu())
+        outputs["batch"].append(loss_outputs["batch"].detach().cpu().reshape(-1))
+        outputs["labels"].append(loss_outputs["labels"].detach().cpu().reshape(-1))
+        if "x" in loss_outputs:
+            from scipy.sparse import csr_matrix
+
+            x = loss_outputs["x"].detach()
+            if x.layout != torch.strided:
+                x = x.to_dense()
+            # Counts are mostly zeros: keep them sparse on the host.
+            outputs["x"].append(csr_matrix(x.cpu().numpy()))
 
     def on_train_end(self):
         """Undo the process-wide dynamo state that ``compile=True`` turned on."""

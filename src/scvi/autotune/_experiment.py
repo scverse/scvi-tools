@@ -152,12 +152,20 @@ if is_package_installed("ray") and is_package_installed("scib_metrics"):
                         f"The training plan must have a `_{self.stage}_epoch_outputs` attribute."
                     )
 
-                # we have the original adata if needed
                 outputs = getattr(pl_module, f"_{self.stage}_epoch_outputs")
-                z = outputs["z"].numpy()
-                x = np.zeros(z.shape)  # we don't really need x here, we work on z
-                batch = outputs["batch"].numpy()
-                labels = outputs["labels"].numpy()
+                if not outputs or len(outputs["z"]) == 0:
+                    return
+                z = torch.cat(outputs["z"]).numpy()
+                batch = torch.cat(outputs["batch"]).numpy()
+                labels = torch.cat(outputs["labels"]).numpy()
+                # Counts of the same cells, for the pre-integration PCA used by the PCR
+                # comparison metric. Without them, X is all zeros and that metric is NaN.
+                if outputs.get("x"):
+                    from scipy.sparse import vstack
+
+                    x = vstack(outputs["x"], format="csr")
+                else:
+                    x = np.zeros(z.shape)
 
                 # subsample to save time
                 if self.indices_list is None or len(self.indices_list) == 0:
@@ -250,6 +258,13 @@ if is_package_installed("ray") and is_package_installed("scib_metrics"):
                     )
 
                 adata = AnnData(X=x, obs={"batch": batch, "labels": labels}, obsm={"z": z})
+                if not isinstance(x, np.ndarray):
+                    # Benchmarker expects normalized, non-integrated data in X.
+                    import scanpy as sc
+
+                    adata.X = adata.X.astype(np.float32)
+                    sc.pp.normalize_total(adata, target_sum=1e4)
+                    sc.pp.log1p(adata)
                 benchmarker = Benchmarker(
                     adata,
                     batch_key="batch",
