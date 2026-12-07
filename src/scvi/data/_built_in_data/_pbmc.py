@@ -78,7 +78,9 @@ def _load_pbmc_dataset(
     pbmc4k.obs_names = [b + "1" if b in in_8k else b for b in pbmc4k.obs_names]
     barcodes = np.concatenate((pbmc8k.obs_names, pbmc4k.obs_names))
 
-    adata = anndata.concat([pbmc8k, pbmc4k], keys=["0", "1"], label="batch")
+    # merge="same" keeps the per-gene columns (e.g. "gene_symbols") shared by both runs;
+    # without it anndata.concat drops all of .var
+    adata = anndata.concat([pbmc8k, pbmc4k], keys=["0", "1"], label="batch", merge="same")
     adata.obs_names = barcodes
 
     dict_barcodes = dict(zip(barcodes, np.arange(len(barcodes)), strict=True))

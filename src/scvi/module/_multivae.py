@@ -538,7 +538,6 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         self.n_obs = n_obs
         self.modality_weights = modality_weights
         self.modality_penalty = modality_penalty
-        self.n_modalities = int(n_input_genes > 0) + int(n_input_regions > 0)
         max_n_modalities = 3
         if modality_weights == "equal":
             mod_weights = torch.ones(max_n_modalities)
@@ -889,6 +888,8 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
                 "z": inference_outputs["z"],
                 "batch": tensors[REGISTRY_KEYS.BATCH_KEY],
                 "labels": tensors[REGISTRY_KEYS.LABELS_KEY],
+                # counts, used for the pre-integration PCA of the scib PCR comparison metric
+                "x": tensors[REGISTRY_KEYS.X_KEY],
             }
         else:
             extra_metrics_payload = {}

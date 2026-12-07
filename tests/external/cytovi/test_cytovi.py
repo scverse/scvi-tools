@@ -379,3 +379,18 @@ def test_cytovi_da_alignment(small_model, monkeypatch):
     adata.obs["condition"] = ["x", "y"] * 6
     with pytest.raises(ValueError, match="exactly one condition per sample"):
         small_model.differential_abundance(groupby="condition")
+
+
+def test_clip_lfc_factory_pseudocount_warns():
+    import warnings
+
+    from scvi.external.cytovi._utils import clip_lfc_factory
+
+    x = np.array([0.5, 2.0, 10.0])
+    y = np.array([1.0, 1.0, 0.01])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        expected = clip_lfc_factory(0.1, 5.0)(x, y)
+    with pytest.warns(FutureWarning, match="`pseudocount` has no effect"):
+        fn = clip_lfc_factory(0.1, 5.0, pseudocount=1)
+    np.testing.assert_allclose(fn(x, y), expected)

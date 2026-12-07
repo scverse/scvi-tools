@@ -394,7 +394,6 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
                 ind_prob = pi[..., 0]
                 steady_prob = pi[..., 1]
                 rep_prob = pi[..., 2]
-                # rep_steady_prob = pi[..., 3]
                 switch_time = F.softplus(self.module.switch_time_unconstr)
 
                 ind_time = generative_outputs["px_rho"] * switch_time
@@ -618,7 +617,10 @@ class VELOVI(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         spliced = self.adata_manager.get_from_registry(VELOVI_REGISTRY_KEYS.X_KEY)
 
         if clip:
-            velos = np.clip(velos, -spliced[indices], None)
+            spliced = spliced[indices]
+            if gene_list is not None:
+                spliced = spliced[:, np.asarray(gene_mask)]
+            velos = np.clip(velos, -spliced, None)
 
         if return_numpy is None or return_numpy is False:
             return pd.DataFrame(

@@ -158,8 +158,6 @@ intersphinx_mapping = intersphinx() | {
         "https://lightning.ai/docs/torchmetrics/stable/",
         (None, "_inventories/torchmetrics.inv"),
     ),
-    "flax": ("https://flax.readthedocs.io/en/latest/", None),
-    "jax": ("https://jax.readthedocs.io/en/latest/", None),
     "ml_collections": ("https://ml-collections.readthedocs.io/en/latest/", None),
     "ray": ("https://docs.ray.io/en/latest/", None),
     "huggingface_hub": ("https://huggingface.co/docs/huggingface_hub/main/en", None),
