@@ -143,8 +143,10 @@ if is_package_installed("ray") and is_package_installed("scib_metrics"):
                 if self.metric is None:
                     return
 
-                # we take the pl module from the scib callback
-                pl_module = trainer.callbacks[0].pl_module
+                # Ray's TuneCallback passes pl_module=None, so take it from the trainer. Don't
+                # index trainer.callbacks: the training plan may insert its own callbacks
+                # (e.g. _EpochEndMetricLogger) at position 0.
+                pl_module = trainer.lightning_module
                 if not hasattr(pl_module, f"_{self.stage}_epoch_outputs"):
                     raise ValueError(
                         f"The training plan must have a `_{self.stage}_epoch_outputs` attribute."
