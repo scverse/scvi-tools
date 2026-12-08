@@ -92,8 +92,10 @@ def transform_arcsinh(
 
 def scale(
     adata: AnnData,
-    method: Literal["minmax", "standard"] = "minmax",
+    method: Literal["minmax", "standard", "quantile_minmax"] = "minmax",
     feature_range: tuple[float, float] = (0.0, 1.0),
+    quantile: float = 0.999,
+    clip_quantile: bool = False,
     transformed_layer_key: str = "transformed",
     scaled_layer_key: str = "scaled",
     batch_key: str = None,
@@ -108,9 +110,15 @@ def scale(
     adata
         The AnnData object to scale.
     method
-        Scaling method: ``'minmax'`` or ``'standard'``.
+        Scaling method: ``'minmax'``, ``'standard'``, or ``'quantile_minmax'``.
     feature_range
         Desired range for min–max scaling as ``(low, high)``.
+    quantile
+        Quantile ``q`` for ``'quantile_minmax'``: each feature's ``1 - q`` quantile is
+        mapped to 0 and its ``q`` quantile to 1. ``q`` must be in ``(0.5, 1]``.
+    clip_quantile
+        If ``True``, values outside the quantile range are clipped to ``[0, 1]`` after
+        scaling (``'quantile_minmax'`` only).
     transformed_layer_key
         Key of the source (transformed) layer in ``adata.layers``.
     scaled_layer_key
@@ -136,24 +144,34 @@ def scale(
     feature_range = (feature_range[0] + feat_eps, feature_range[1] - feat_eps)
 
     if batch_key:
-        batches = adata.obs[batch_key].unique()
-        adata_list = []
-        idx = adata.obs_names
-
-        for batch in batches:
-            adata_batch = adata[adata.obs[batch_key] == batch].copy()
-            scaled_data, _ = apply_scaling(
-                adata_batch.layers[transformed_layer_key].copy(), method, feature_range
+        # Scale each batch separately and write the result into a single preallocated array,
+        # without copying (sub-)AnnData objects. ``apply_scaling`` does not modify its input.
+        data = adata.layers[transformed_layer_key]
+        batch_values = adata.obs[batch_key].to_numpy()
+        batch_results = []
+        for batch in adata.obs[batch_key].unique():
+            mask = np.asarray(batch_values == batch)
+            scaled_batch, _ = apply_scaling(
+                data[mask],
+                method,
+                feature_range,
+                quantile,
+                clip_quantile,
             )
-            adata_batch.layers[scaled_layer_key] = scaled_data
-            adata_list.append(adata_batch)
-        adata_temp = ad.concat(adata_list, join="outer")
-        adata_temp = adata_temp[idx].copy()
-        scaled_data = adata_temp.layers[scaled_layer_key].copy()
+            batch_results.append((mask, scaled_batch))
+        out_dtype = np.result_type(*(np.asarray(r).dtype for _, r in batch_results))
+        scaled_data = np.empty(data.shape, dtype=out_dtype)
+        for mask, scaled_batch in batch_results:
+            scaled_data[mask] = scaled_batch
+        del batch_results
         adata.layers[scaled_layer_key] = scaled_data
     else:
         scaled_data, scaler = apply_scaling(
-            adata.layers[transformed_layer_key].copy(), method, feature_range
+            adata.layers[transformed_layer_key],
+            method,
+            feature_range,
+            quantile,
+            clip_quantile,
         )
         adata.layers[scaled_layer_key] = scaled_data
 
@@ -395,11 +413,12 @@ def mask_markers(
     validate_obs_keys(adata, batch_key)
 
     for batch in adata.obs[batch_key].cat.categories:
-        adata_batch = adata[adata.obs[batch_key] == batch].copy()
+        # Views: ``merge_batches`` only reads its inputs, and ``ad.concat`` copies the data once.
+        adata_batch = adata[adata.obs[batch_key] == batch]
 
         if batch == masked_batch:
             keep_columns = ~adata_batch.var_names.isin(markers)
-            adata_batch = adata_batch[:, keep_columns].copy()
+            adata_batch = adata_batch[:, keep_columns]
 
         adata_list.append(adata_batch)
     adata_out = merge_batches(adata_list, nan_layer_registration=nan_layer_registration)

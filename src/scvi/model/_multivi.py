@@ -18,6 +18,9 @@ from scvi.data import AnnDataManager, fields
 from scvi.data._utils import _get_adata_minify_type, _validate_adata_dataloader_input
 from scvi.model._utils import (
     _get_batch_code_from_category,
+    _get_feature_mask,
+    _get_n_obs_from_dataloader,
+    _OutputBuffer,
     scatac_raw_counts_properties,
     scrna_raw_counts_properties,
     use_distributed_sampler,
@@ -557,10 +560,9 @@ class MULTIVI(
         if region_list is None:
             region_mask = slice(None)
         else:
-            region_mask = [
-                region in region_list
-                for region in adata[adata.mod_names[1]].var_names[: self.n_regions]
-            ]
+            region_mask = _get_feature_mask(
+                adata[adata.mod_names[1]].var_names[: self.n_regions], region_list
+            )
 
         if threshold is not None and (threshold < 0 or threshold > 1):
             raise ValueError("the provided threshold must be between 0 and 1")
@@ -691,11 +693,15 @@ class MULTIVI(
             gene_mask = slice(None)
         else:
             all_genes = adata[adata.mod_names[0]].var_names[: self.n_genes]
-            gene_mask = [gene in gene_list for gene in all_genes]
+            gene_mask = _get_feature_mask(all_genes, gene_list)
 
-        exprs = []
+        # average over transform batches and posterior samples on the device, and write the
+        # minibatches into a preallocated array (cells are on axis -2 if samples are kept)
+        mean_over_samples = n_samples > 1 and bool(return_mean)
+        exprs = _OutputBuffer(_get_n_obs_from_dataloader(scdl))
+        averaged_on_device = False
         for tensors in scdl:
-            per_batch_exprs = []
+            exprs_sum = None
             for batch in track(transform_batch, disable=silent):
                 if batch is not None:
                     batch_indices = tensors[REGISTRY_KEYS.BATCH_KEY]
@@ -708,19 +714,18 @@ class MULTIVI(
                 )
                 output = generative_outputs["px_scale"]
                 output = output[..., gene_mask]
-                output = output.cpu().numpy()
-                per_batch_exprs.append(output)
-            per_batch_exprs = np.stack(
-                per_batch_exprs
-            )  # shape is (len(transform_batch) x batch_size x n_var)
-            exprs += [per_batch_exprs.mean(0)]
+                exprs_sum = output if exprs_sum is None else exprs_sum + output
+            if len(transform_batch) > 1:
+                exprs_sum = exprs_sum / len(transform_batch)
+            if mean_over_samples and exprs_sum.ndim == 3:
+                # (n_samples, batch_size, n_genes) -> (batch_size, n_genes)
+                exprs_sum = exprs_sum.mean(0)
+                averaged_on_device = True
+            exprs.add(exprs_sum.cpu().numpy())
 
-        if n_samples > 1:
-            # The -2 axis correspond to cells.
-            exprs = np.concatenate(exprs, axis=-2)
-        else:
-            exprs = np.concatenate(exprs, axis=0)
-        if n_samples > 1 and return_mean:
+        exprs = exprs.get()
+        if mean_over_samples and not averaged_on_device:
+            # the decoder output has no samples dimension, keep the previous behavior
             exprs = exprs.mean(0)
 
         if return_numpy:
@@ -1040,7 +1045,6 @@ class MULTIVI(
             if n_samples > 1:
                 py_mixing = torch.stack(n_samples * [py_mixing])
             for b in track(transform_batch, disable=silent):
-                # generative_kwargs = dict(transform_batch=b)
                 generative_kwargs = {"use_z_mean": use_z_mean, "transform_batch": b}
                 inference_kwargs = {"n_samples": n_samples}
                 _, generative_outputs = self.module.forward(
@@ -1092,7 +1096,10 @@ class MULTIVI(
         protein_names_uns_key: str | None = None,
         **kwargs,
     ):
-        """%(summary)s.
+        """Not supported: MULTIVI requires MuData, use :meth:`~scvi.model.MULTIVI.setup_mudata`.
+
+        AnnData input was deprecated in scvi-tools 1.4. This method used to warn and do nothing;
+        it now raises.
 
         Parameters
         ----------
@@ -1108,12 +1115,16 @@ class MULTIVI(
             key in `adata.uns` for protein names. If None, will use the column names of
             `adata.obsm[protein_expression_obsm_key]` if it is a DataFrame, else will assign
             sequential names to proteins.
+
+        Raises
+        ------
+        NotImplementedError
+            Always.
         """
-        warnings.warn(
-            "MULTIVI is supposed to work with MuData. the use of anndata is "
-            "deprecated starting in scvi-tools 1.4. Please use setup_mudata",
-            DeprecationWarning,
-            stacklevel=settings.warnings_stacklevel,
+        raise NotImplementedError(
+            "MULTIVI does not support AnnData input (deprecated since scvi-tools 1.4). Combine "
+            "the modalities into a MuData object and call `scvi.model.MULTIVI.setup_mudata` "
+            "instead."
         )
 
     def _check_adata_modality_weights(self, adata):

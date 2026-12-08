@@ -21,8 +21,12 @@ from scvi.dataloaders import DataSplitter
 from scvi.distributions._utils import _needs_cpu_detour
 from scvi.model._utils import (
     _get_batch_code_from_category,
+    _get_feature_mask,
+    _get_n_obs_from_dataloader,
     _get_var_names_from_manager,
     _init_library_size,
+    _iter_transform_batch_outputs,
+    _OutputBuffer,
     cite_seq_raw_counts_properties,
     get_max_epochs_heuristic,
     use_distributed_sampler,
@@ -417,6 +421,7 @@ class TOTALVI(
         return_mean: bool = True,
         return_numpy: bool | None = None,
         silent: bool = True,
+        include_protein_efficiency: bool = False,
     ) -> tuple[np.ndarray | pd.DataFrame, np.ndarray | pd.DataFrame]:
         r"""Returns the normalized gene expression and protein expression.
 
@@ -468,6 +473,11 @@ class TOTALVI(
             names as columns. If either n_samples=1 or return_mean=True, defaults to False.
             Otherwise, it defaults to True.
         %(de_silent)s
+        include_protein_efficiency
+            Multiply protein expression by the learned per-protein, per-batch capture efficiency,
+            putting it on the same scale as the protein likelihood. By default the efficiency is
+            treated as a technical factor (analogous to library size for genes) and left out.
+            If `transform_batch` is given, the efficiency of that batch is used.
 
         Returns
         -------
@@ -490,12 +500,12 @@ class TOTALVI(
             gene_mask = slice(None)
         else:
             all_genes = _get_var_names_from_manager(adata_manager)
-            gene_mask = [True if gene in gene_list else False for gene in all_genes]
+            gene_mask = _get_feature_mask(all_genes, gene_list)
         if protein_list is None:
             protein_mask = slice(None)
         else:
             all_proteins = self.protein_state_registry.column_names
-            protein_mask = [True if p in protein_list else False for p in all_proteins]
+            protein_mask = _get_feature_mask(all_proteins, protein_list)
         if indices is None:
             indices = np.arange(adata.n_obs)
 
@@ -514,67 +524,74 @@ class TOTALVI(
 
         transform_batch = _get_batch_code_from_category(adata_manager, transform_batch)
 
-        scale_list_gene = []
-        scale_list_pro = []
+        n_obs = _get_n_obs_from_dataloader(post)
+        scale_list_gene = _OutputBuffer(n_obs)
+        scale_list_pro = _OutputBuffer(n_obs)
+        averaged_on_device = False
+        # average over posterior samples on the device instead of keeping every sample on the host
+        mean_over_samples = n_samples > 1 and return_mean is True
+        # decode all batches from the same posterior sample; full forward pass for minified data
+        encode_once = getattr(self.module, "minified_data_type", None) is None
 
         for tensors in post:
-            x = tensors[REGISTRY_KEYS.X_KEY]
-            y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
-            px_scale = torch.zeros_like(x)[..., gene_mask]
-            py_scale = torch.zeros_like(y)[..., protein_mask]
-            if n_samples > 1:
-                px_scale = torch.stack(n_samples * [px_scale])
-                py_scale = torch.stack(n_samples * [py_scale])
-            for b in track(transform_batch, disable=silent):
-                generative_kwargs = {"transform_batch": b}
-                inference_kwargs = {"n_samples": n_samples}
-                _, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    inference_kwargs=inference_kwargs,
-                    generative_kwargs=generative_kwargs,
-                    compute_loss=False,
-                )
+            px_scale = None
+            py_scale = None
+            for _, generative_outputs in track(
+                _iter_transform_batch_outputs(
+                    self.module,
+                    tensors,
+                    transform_batch,
+                    n_samples=n_samples,
+                    encode_once=encode_once,
+                ),
+                total=len(transform_batch),
+                disable=silent,
+            ):
+                # subset features on the device, before any transfer to the host
                 if library_size == "latent":
-                    px_scale += generative_outputs["px_"]["rate"].cpu()[..., gene_mask]
+                    px_val = generative_outputs["px_"]["rate"][..., gene_mask]
                 else:
-                    px_scale += generative_outputs["px_"]["scale"].cpu()[..., gene_mask]
-                    px_scale *= library_size
+                    px_val = generative_outputs["px_"]["scale"][..., gene_mask] * library_size
+                px_scale = px_val if px_scale is None else px_scale + px_val
 
                 py_ = generative_outputs["py_"]
+                py_rate = (
+                    generative_outputs["py_norm_"] if include_protein_efficiency is True else py_
+                )
                 # probability of background
-                protein_mixing = 1 / (1 + torch.exp(-py_["mixing"].cpu()))
+                protein_mixing = 1 / (1 + torch.exp(-py_["mixing"]))
                 if sample_protein_mixing is True:
-                    protein_mixing = torch.distributions.Bernoulli(protein_mixing).sample()
-                protein_val = py_["rate_fore"].cpu() * (1 - protein_mixing)
+                    # sampled on the CPU to keep the random number stream of previous versions
+                    protein_mixing = (
+                        torch.distributions.Bernoulli(protein_mixing.cpu())
+                        .sample()
+                        .to(protein_mixing.device)
+                    )
+                protein_val = py_rate["rate_fore"] * (1 - protein_mixing)
                 if include_protein_background is True:
-                    protein_val += py_["rate_back"].cpu() * protein_mixing
+                    protein_val = protein_val + py_rate["rate_back"] * protein_mixing
 
                 if scale_protein is True:
                     protein_val = torch.nn.functional.normalize(protein_val, p=1, dim=-1)
                 protein_val = protein_val[..., protein_mask]
-                py_scale += protein_val
-            px_scale /= len(transform_batch)
-            py_scale /= len(transform_batch)
-            scale_list_gene.append(px_scale)
-            scale_list_pro.append(py_scale)
+                py_scale = protein_val if py_scale is None else py_scale + protein_val
+            px_scale = px_scale / len(transform_batch)
+            py_scale = py_scale / len(transform_batch)
+            if mean_over_samples and px_scale.ndim == 3 and py_scale.ndim == 3:
+                # (n_samples, batch_size, n_features) -> (batch_size, n_features)
+                px_scale = px_scale.mean(0)
+                py_scale = py_scale.mean(0)
+                averaged_on_device = True
+            scale_list_gene.add(px_scale.cpu().numpy())
+            scale_list_pro.add(py_scale.cpu().numpy())
 
-        if n_samples > 1:
-            # concatenate along batch dimension -> result shape = (samples, cells, features)
-            scale_list_gene = torch.cat(scale_list_gene, dim=1)
-            scale_list_pro = torch.cat(scale_list_pro, dim=1)
-            # (cells, features, samples)
-            scale_list_gene = scale_list_gene.permute(1, 2, 0)
-            scale_list_pro = scale_list_pro.permute(1, 2, 0)
-        else:
-            scale_list_gene = torch.cat(scale_list_gene, dim=0)
-            scale_list_pro = torch.cat(scale_list_pro, dim=0)
+        scale_list_gene = scale_list_gene.get()
+        scale_list_pro = scale_list_pro.get()
+        if n_samples > 1 and not averaged_on_device:
+            # (samples, cells, features) -> (cells, features, samples)
+            scale_list_gene = np.transpose(scale_list_gene, (1, 2, 0))
+            scale_list_pro = np.transpose(scale_list_pro, (1, 2, 0))
 
-        if return_mean is True and n_samples > 1:
-            scale_list_gene = torch.mean(scale_list_gene, dim=-1)
-            scale_list_pro = torch.mean(scale_list_pro, dim=-1)
-
-        scale_list_gene = scale_list_gene.cpu().numpy()
-        scale_list_pro = scale_list_pro.cpu().numpy()
         if return_numpy is None or return_numpy is False:
             gene_df = pd.DataFrame(
                 scale_list_gene,
@@ -655,7 +672,7 @@ class TOTALVI(
             protein_mask = slice(None)
         else:
             all_proteins = self.protein_state_registry.column_names
-            protein_mask = [True if p in protein_list else False for p in all_proteins]
+            protein_mask = _get_feature_mask(all_proteins, protein_list)
 
         if n_samples > 1 and return_mean is False:
             if return_numpy is False:
@@ -669,42 +686,36 @@ class TOTALVI(
         if indices is None:
             indices = np.arange(adata.n_obs)
 
-        py_mixings = []
         if not isinstance(transform_batch, IterableClass):
             transform_batch = [transform_batch]
 
         transform_batch = _get_batch_code_from_category(self.adata_manager, transform_batch)
+        py_mixings = _OutputBuffer(_get_n_obs_from_dataloader(post))
+        mean_over_samples = n_samples > 1 and return_mean is True
+        encode_once = getattr(self.module, "minified_data_type", None) is None
         for tensors in post:
-            y = tensors[REGISTRY_KEYS.PROTEIN_EXP_KEY]
-            py_mixing = torch.zeros_like(y[..., protein_mask])
-            if n_samples > 1:
-                py_mixing = torch.stack(n_samples * [py_mixing])
-            for b in track(transform_batch, disable=silent):
-                generative_kwargs = {"transform_batch": b}
-                inference_kwargs = {"n_samples": n_samples}
-                _, generative_outputs = self.module.forward(
-                    tensors=tensors,
-                    inference_kwargs=inference_kwargs,
-                    generative_kwargs=generative_kwargs,
-                    compute_loss=False,
-                )
-                py_mixing += torch.sigmoid(generative_outputs["py_"]["mixing"])[
-                    ..., protein_mask
-                ].cpu()
-            py_mixing /= len(transform_batch)
-            py_mixings += [py_mixing]
-        if n_samples > 1:
-            # concatenate along batch dimension -> result shape = (samples, cells, features)
-            py_mixings = torch.cat(py_mixings, dim=1)
-            # (cells, features, samples)
-            py_mixings = py_mixings.permute(1, 2, 0)
-        else:
-            py_mixings = torch.cat(py_mixings, dim=0)
-
-        if return_mean is True and n_samples > 1:
-            py_mixings = torch.mean(py_mixings, dim=-1)
-
-        py_mixings = py_mixings.cpu().numpy()
+            py_mixing = None
+            for _, generative_outputs in track(
+                _iter_transform_batch_outputs(
+                    self.module,
+                    tensors,
+                    transform_batch,
+                    n_samples=n_samples,
+                    encode_once=encode_once,
+                ),
+                total=len(transform_batch),
+                disable=silent,
+            ):
+                mixing = torch.sigmoid(generative_outputs["py_"]["mixing"])[..., protein_mask]
+                py_mixing = mixing if py_mixing is None else py_mixing + mixing
+            py_mixing = py_mixing / len(transform_batch)
+            if mean_over_samples:
+                py_mixing = py_mixing.mean(0)
+            py_mixings.add(py_mixing.cpu().numpy())
+        py_mixings = py_mixings.get()
+        if n_samples > 1 and not mean_over_samples:
+            # (samples, cells, features) -> (cells, features, samples)
+            py_mixings = np.transpose(py_mixings, (1, 2, 0))
 
         if return_numpy is True:
             return 1 - py_mixings
@@ -925,12 +936,12 @@ class TOTALVI(
             gene_mask = slice(None)
         else:
             all_genes = _get_var_names_from_manager(adata_manager)
-            gene_mask = [True if gene in gene_list else False for gene in all_genes]
+            gene_mask = _get_feature_mask(all_genes, gene_list)
         if protein_list is None:
             protein_mask = slice(None)
         else:
             all_proteins = self.protein_state_registry.column_names
-            protein_mask = [True if p in protein_list else False for p in all_proteins]
+            protein_mask = _get_feature_mask(all_proteins, protein_list)
 
         scdl = self._make_data_loader(adata=adata, indices=indices, batch_size=batch_size)
 

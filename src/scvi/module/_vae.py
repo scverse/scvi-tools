@@ -558,14 +558,14 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
         kl_weight: torch.Tensor | float = 1.0,
     ) -> LossOutput:
         """Compute the loss."""
-        from torch.distributions import kl_divergence
+        from scvi.module._utils import _kl_divergence
 
         x = tensors[REGISTRY_KEYS.X_KEY]
-        kl_divergence_z = kl_divergence(
+        kl_divergence_z = _kl_divergence(
             inference_outputs[MODULE_KEYS.QZ_KEY], generative_outputs[MODULE_KEYS.PZ_KEY]
         ).sum(dim=-1)
         if not self.use_observed_lib_size:
-            kl_divergence_l = kl_divergence(
+            kl_divergence_l = _kl_divergence(
                 inference_outputs[MODULE_KEYS.QL_KEY], generative_outputs[MODULE_KEYS.PL_KEY]
             ).sum(dim=1)
         else:
@@ -586,6 +586,8 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
                 "z": inference_outputs["z"],
                 "batch": tensors[REGISTRY_KEYS.BATCH_KEY],
                 "labels": tensors[REGISTRY_KEYS.LABELS_KEY],
+                # counts, used for the pre-integration PCA of the scib PCR comparison metric
+                "x": tensors[REGISTRY_KEYS.X_KEY],
             }
         else:
             extra_metrics_payload = {}

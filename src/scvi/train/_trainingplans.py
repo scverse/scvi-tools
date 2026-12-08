@@ -9,7 +9,9 @@ import numpy as np
 import pyro
 import torch
 import torchmetrics.functional as tmf
+from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.strategies.ddp import DDPStrategy
+from lightning.pytorch.utilities.data import extract_batch_size
 from pyro.nn import PyroModule
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 
@@ -90,6 +92,36 @@ def _compute_kl_weight(
         if step < n_steps_kl_warmup:
             return slope * (step / n_steps_kl_warmup) + min_kl_weight
     return max_kl_weight
+
+
+_ELBO_ENTRY = "__elbo__"
+_EPOCH_LOGGED_MODES = ("train", "validation")
+
+
+class _EpochEndMetricLogger(Callback):
+    """Logs the metrics a training plan accumulated over an epoch.
+
+    Calling ``LightningModule.log`` on every step is expensive: each call moves and checks the
+    stored metric, and for :class:`~torchmetrics.Metric` objects it walks the whole metric.
+    When only the epoch value is wanted (``on_step=False``, ``on_epoch=True``) the plan
+    therefore keeps running sums on the device and this callback logs the reduced value once,
+    when the epoch ends.
+
+    The plan puts it at the front of ``trainer.callbacks`` so that, as with values logged from
+    ``training_step``, every other callback's epoch-end hook already sees the epoch's metrics.
+    """
+
+    def on_train_epoch_start(self, trainer, pl_module):
+        pl_module._reset_epoch_metrics("train")
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        pl_module._flush_epoch_metrics("train")
+
+    def on_validation_epoch_start(self, trainer, pl_module):
+        pl_module._reset_epoch_metrics("validation")
+
+    def on_validation_epoch_end(self, trainer, pl_module):
+        pl_module._flush_epoch_metrics("validation")
 
 
 class TrainingPlan(pl.LightningModule):
@@ -222,6 +254,8 @@ class TrainingPlan(pl.LightningModule):
 
         self._n_obs_training = None
         self._n_obs_validation = None
+        # running sums of the metrics that are logged once per epoch, per mode
+        self._epoch_metric_sums = {}
 
         # Whether to compile the module first
         self._compile_suppress_errors_before = None
@@ -334,6 +368,154 @@ class TrainingPlan(pl.LightningModule):
             get_inference_input_kwargs={"full_forward_pass": not self.update_only_decoder},
         )
 
+    def _log_at_epoch_end(self, mode: str) -> bool:
+        """Whether metrics of ``mode`` are accumulated and logged once, when the epoch ends.
+
+        This is the case when only the epoch value is requested (``on_step=False`` and
+        ``on_epoch=True``, the defaults) and the plan is attached to a trainer. Otherwise every
+        value is passed to :meth:`~lightning.pytorch.core.LightningModule.log` as it is
+        computed.
+        """
+        if self.on_step is not False or self.on_epoch is not True:
+            return False
+        if mode not in _EPOCH_LOGGED_MODES:
+            return False
+        trainer = getattr(self, "_trainer", None)
+        callbacks = getattr(trainer, "callbacks", None)
+        if not isinstance(callbacks, list):
+            return False
+        if not any(isinstance(callback, _EpochEndMetricLogger) for callback in callbacks):
+            # First metric seen by this trainer. Anything accumulated before belongs to
+            # another (interrupted) run.
+            self._epoch_metric_sums = {}
+            callbacks.insert(0, _EpochEndMetricLogger())
+        return True
+
+    def _reset_epoch_metrics(self, mode: str) -> None:
+        self._epoch_metric_sums.pop(mode, None)
+
+    def _log_metric(
+        self,
+        name: str,
+        value: torch.Tensor | float,
+        mode: str,
+        batch_size: int | None = None,
+        batch: Any = None,
+        **log_kwargs,
+    ) -> None:
+        """Log a scalar that is averaged over the epoch, weighted by batch size.
+
+        Equivalent to ``self.log(name, value, on_step=self.on_step, on_epoch=self.on_epoch,
+        batch_size=batch_size, **log_kwargs)``. If ``batch_size`` is ``None`` it is inferred
+        from ``batch`` the way Lightning infers it.
+        """
+        if not self._log_at_epoch_end(mode):
+            self.log(
+                name,
+                value,
+                on_step=self.on_step,
+                on_epoch=self.on_epoch,
+                batch_size=batch_size,
+                **log_kwargs,
+            )
+            return
+
+        if batch_size is None:
+            batch_size = extract_batch_size(batch) if batch is not None else 1
+        if not isinstance(value, torch.Tensor):
+            value = torch.as_tensor(value, dtype=torch.get_default_dtype(), device=self.device)
+        value = value.detach()
+        if value.dtype not in (torch.float32, torch.float64):
+            value = value.to(torch.get_default_dtype())
+
+        sums = self._epoch_metric_sums.setdefault(mode, {})
+        entry = sums.get(name)
+        if entry is None:
+            sums[name] = [value * batch_size, batch_size, log_kwargs]
+        else:
+            entry[0] = entry[0] + value * batch_size
+            entry[1] += batch_size
+
+    def _accumulate_elbo(self, loss_output: LossOutput, mode: str) -> None:
+        """Add a minibatch to the running sums behind the ELBO metrics of ``mode``."""
+        rec_loss = loss_output.reconstruction_loss_sum.detach()
+        kl_local = loss_output.kl_local_sum.detach()
+        kl_global = loss_output.kl_global_sum
+        if isinstance(kl_global, torch.Tensor):
+            kl_global = kl_global.detach()
+        n_obs_minibatch = loss_output.n_obs_minibatch
+
+        sums = self._epoch_metric_sums.setdefault(mode, {})
+        entry = sums.get(_ELBO_ENTRY)
+        if entry is None:
+            sums[_ELBO_ENTRY] = [rec_loss, kl_local, kl_global, n_obs_minibatch, 1]
+        else:
+            entry[0] = entry[0] + rec_loss
+            entry[1] = entry[1] + kl_local
+            entry[2] = entry[2] + kl_global
+            entry[3] += n_obs_minibatch
+            entry[4] += 1
+
+    def _sum_over_processes(self, value: torch.Tensor | float) -> torch.Tensor:
+        """Sum of ``value`` over the processes of a distributed run."""
+        value = torch.as_tensor(value, dtype=torch.get_default_dtype(), device=self.device)
+        # ``reduce`` works in place, and the sums may have been created in inference mode
+        return self.trainer.strategy.reduce(value.clone(), reduce_op="sum")
+
+    def _flush_epoch_metrics(self, mode: str) -> None:
+        """Reduce and log everything accumulated for ``mode`` during the epoch."""
+        sums = self._epoch_metric_sums.pop(mode, None)
+        if not sums:
+            return
+        distributed = self.use_sync_dist
+
+        for name, entry in sums.items():
+            if name == _ELBO_ENTRY:
+                rec_loss, kl_local, kl_global, n_obs, n_batches = entry
+                if distributed:
+                    rec_loss = self._sum_over_processes(rec_loss)
+                    kl_local = self._sum_over_processes(kl_local)
+                    kl_global = self._sum_over_processes(kl_global)
+                    n_obs = self._sum_over_processes(n_obs)
+                    n_batches = self._sum_over_processes(n_batches)
+                n_total = self.n_obs_training if mode == "train" else self.n_obs_validation
+                # n_total can be 0 if there is no validation set
+                n_total = 1 if n_total is None or n_total < 1 else n_total
+                rec_loss = rec_loss / n_obs
+                kl_local = kl_local / n_obs
+                kl_global = kl_global / n_batches
+                values = {
+                    f"elbo_{mode}": rec_loss + kl_local + (1 / n_total) * kl_global,
+                    f"reconstruction_loss_{mode}": rec_loss,
+                    f"kl_local_{mode}": kl_local,
+                    f"kl_global_{mode}": kl_global,
+                }
+                for metric_name, metric_value in values.items():
+                    self.log(
+                        metric_name,
+                        metric_value,
+                        on_step=False,
+                        on_epoch=True,
+                        batch_size=1,
+                        sync_dist=distributed,
+                    )
+            else:
+                value_sum, weight, log_kwargs = entry
+                log_kwargs = dict(log_kwargs)
+                sync_dist = log_kwargs.pop("sync_dist", False)
+                if sync_dist and distributed:
+                    value_sum = self._sum_over_processes(value_sum)
+                    weight = self._sum_over_processes(weight)
+                self.log(
+                    name,
+                    value_sum / weight,
+                    on_step=False,
+                    on_epoch=True,
+                    batch_size=1,
+                    sync_dist=sync_dist,
+                    **log_kwargs,
+                )
+
     @torch.inference_mode()
     def compute_and_log_metrics(
         self,
@@ -358,24 +540,30 @@ class TrainingPlan(pl.LightningModule):
         kl_local = loss_output.kl_local_sum
         kl_global = loss_output.kl_global_sum
 
-        # Use the torchmetric object for the ELBO
-        # We only need to update the ELBO metric
-        # As it's defined as a sum of the other metrics
-        # Happens in epoch level, not step by default
-        metrics[f"elbo_{mode}"].update(
-            reconstruction_loss=rec_loss,
-            kl_local=kl_local,
-            kl_global=kl_global,
-            n_obs_minibatch=n_obs_minibatch,
-        )
-        # pytorch lightning handles everything with the torchmetric object
-        self.log_dict(
-            metrics,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
-            batch_size=n_obs_minibatch,
-            sync_dist=self.use_sync_dist,
-        )
+        own_metrics = self.train_metrics if mode == "train" else self.val_metrics
+        if metrics is own_metrics and self._log_at_epoch_end(mode):
+            # Only the epoch value is wanted: keep running sums on the device and log the
+            # ELBO and its components once, when the epoch ends, instead of handing four
+            # metric objects to Lightning on every step.
+            self._accumulate_elbo(loss_output, mode)
+        else:
+            # Use the torchmetric object for the ELBO
+            # We only need to update the ELBO metric
+            # As it's defined as a sum of the other metrics
+            metrics[f"elbo_{mode}"].update(
+                reconstruction_loss=rec_loss,
+                kl_local=kl_local,
+                kl_global=kl_global,
+                n_obs_minibatch=n_obs_minibatch,
+            )
+            # pytorch lightning handles everything with the torchmetric object
+            self.log_dict(
+                metrics,
+                on_step=self.on_step,
+                on_epoch=self.on_epoch,
+                batch_size=n_obs_minibatch,
+                sync_dist=self.use_sync_dist,
+            )
 
         # accumulate extra metrics passed to loss recorder
         for key in loss_output.extra_metrics_keys:
@@ -390,72 +578,54 @@ class TrainingPlan(pl.LightningModule):
                     )
                 else:
                     met = met.detach()
-                    self.log(
+                    self._log_metric(
                         f"{key}_{mode}",
                         met,
-                        on_step=self.on_step,
-                        on_epoch=self.on_epoch,
+                        mode,
                         batch_size=n_obs_minibatch,
                         sync_dist=self.use_sync_dist,
                     )
             else:
-                self.log(
+                self._log_metric(
                     f"{key}_{mode}",
                     met,
-                    on_step=self.on_step,
-                    on_epoch=self.on_epoch,
+                    mode,
                     batch_size=n_obs_minibatch,
                     sync_dist=self.use_sync_dist,
                 )
 
     def prepare_scib_autotune(self, loss_outputs, stage):
-        # this function is used only for the purpose of scib autotune
-        # and adds overhead of time and memory thus used only when needed
-        if self.trainer.callbacks is not None and len(self.trainer.callbacks) > 0:
-            if (
-                sum(
-                    [
-                        "Scib" in x
-                        for x in [cls.__class__.__name__ for cls in self.trainer.callbacks]
-                    ]
-                )
-                > 0
-            ):
-                z = loss_outputs["z"].detach().cpu()
-                batch = loss_outputs["batch"].detach().cpu().squeeze()
-                labels = loss_outputs["labels"].detach().cpu().squeeze()
+        """Collect the per-cell outputs of the current epoch for the scib-metrics autotune.
 
-                # next part is for the usage of scib-metrics autotune
-                if (
-                    not hasattr(self, "_" + stage + "_epoch_outputs")
-                    or getattr(self, "_" + stage + "_epoch_outputs") is None
-                ):
-                    setattr(
-                        self,
-                        "_" + stage + "_epoch_outputs",
-                        {
-                            # "x": x,
-                            "z": z,
-                            "batch": batch,
-                            "labels": labels,
-                        },
-                    )
-                else:
-                    setattr(
-                        self,
-                        "_" + stage + "_epoch_outputs",
-                        {
-                            "z": torch.cat(
-                                [getattr(self, "_" + stage + "_epoch_outputs")["z"], z]
-                            ),
-                            "batch": torch.cat(
-                                [getattr(self, "_" + stage + "_epoch_outputs")["batch"], batch]
-                            ),
-                            "labels": torch.cat(
-                                [getattr(self, "_" + stage + "_epoch_outputs")["labels"], labels]
-                            ),
-                        },
-                    )
+        Only used by the scib-metrics autotune reporter. It costs time and memory, so it runs only
+        when a scib callback is attached to the trainer.
+        """
+        callbacks = getattr(self.trainer, "callbacks", None) or []
+        if not any("Scib" in type(callback).__name__ for callback in callbacks):
+            return
+        # Lightning's sanity-check validation is not an epoch and is never reported.
+        if self.trainer.sanity_checking:
+            return
+
+        attr = "_" + stage + "_epoch_outputs"
+        outputs = getattr(self, attr, None)
+        # Keep only the current epoch: the reporter scores the latest epoch, and accumulating
+        # across epochs would mix embeddings from earlier epochs and grow memory every epoch.
+        if outputs is None or outputs.get("epoch") != self.current_epoch:
+            outputs = {"epoch": self.current_epoch, "z": [], "batch": [], "labels": [], "x": []}
+            setattr(self, attr, outputs)
+
+        outputs["z"].append(loss_outputs["z"].detach().cpu())
+        outputs["batch"].append(loss_outputs["batch"].detach().cpu().reshape(-1))
+        outputs["labels"].append(loss_outputs["labels"].detach().cpu().reshape(-1))
+        if "x" in loss_outputs:
+            from scipy.sparse import csr_matrix
+
+            x = loss_outputs["x"].detach()
+            if x.layout != torch.strided:
+                x = x.to_dense()
+            # Counts are mostly zeros: keep them sparse on the host.
+            outputs["x"].append(csr_matrix(x.cpu().numpy()))
 
     def on_train_end(self):
         """Undo the process-wide dynamo state that ``compile=True`` turned on."""
@@ -478,11 +648,11 @@ class TrainingPlan(pl.LightningModule):
             self.loss_kwargs.update({"kl_weight": kl_weight})
             self.log("kl_weight", kl_weight, on_step=True, on_epoch=False)
         _, _, scvi_loss = self.forward(batch, loss_kwargs=self.loss_kwargs)
-        self.log(
+        self._log_metric(
             "train_loss",
             scvi_loss.loss,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
+            "train",
+            batch=batch,
             prog_bar=True,
             sync_dist=self.use_sync_dist,
         )
@@ -506,11 +676,11 @@ class TrainingPlan(pl.LightningModule):
         # so when relevant, the actual loss value is rescaled to the number
         # of training examples
         _, _, scvi_loss = self.forward(batch, loss_kwargs=self.loss_kwargs)
-        self.log(
+        self._log_metric(
             "validation_loss",
             scvi_loss.loss,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
+            "validation",
+            batch=batch,
             sync_dist=self.use_sync_dist,
         )
         self.compute_and_log_metrics(scvi_loss, self.val_metrics, "validation")
@@ -756,7 +926,7 @@ class AdversarialTrainingPlan(TrainingPlan):
             fool_loss = self.loss_adversarial_classifier(z, batch_tensor, False)
             loss += fool_loss * kappa
 
-        self.log("train_loss", loss, on_step=self.on_step, on_epoch=self.on_epoch, prog_bar=True)
+        self._log_metric("train_loss", loss, "train", batch=batch, prog_bar=True)
         if self.on_step:
             self.trainer.logger.log_metrics(
                 {"train_loss_step": loss},
@@ -970,38 +1140,25 @@ class SemiSupervisedTrainingPlan(TrainingPlan):
             self.n_classes,
         )
 
-        self.log_with_mode(
-            METRIC_KEYS.CLASSIFICATION_LOSS_KEY,
-            classification_loss,
-            mode,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
-            batch_size=loss_output.n_obs_minibatch,
-        )
-        self.log_with_mode(
-            METRIC_KEYS.ACCURACY_KEY,
-            accuracy,
-            mode,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
-            batch_size=loss_output.n_obs_minibatch,
-        )
-        self.log_with_mode(
-            METRIC_KEYS.F1_SCORE_KEY,
-            f1,
-            mode,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
-            batch_size=loss_output.n_obs_minibatch,
-        )
-        self.log_with_mode(
-            METRIC_KEYS.CALIBRATION_ERROR_KEY,
-            ce,
-            mode,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
-            batch_size=loss_output.n_obs_minibatch,
-        )
+        for key, value in (
+            (METRIC_KEYS.CLASSIFICATION_LOSS_KEY, classification_loss),
+            (METRIC_KEYS.ACCURACY_KEY, accuracy),
+            (METRIC_KEYS.F1_SCORE_KEY, f1),
+            (METRIC_KEYS.CALIBRATION_ERROR_KEY, ce),
+        ):
+            if self._log_at_epoch_end(mode):
+                self._log_metric(
+                    f"{mode}_{key}", value, mode, batch_size=loss_output.n_obs_minibatch
+                )
+            else:
+                self.log_with_mode(
+                    key,
+                    value,
+                    mode,
+                    on_step=self.on_step,
+                    on_epoch=self.on_epoch,
+                    batch_size=loss_output.n_obs_minibatch,
+                )
 
     def training_step(self, batch, batch_idx):
         """Training step for semi-supervised training."""
@@ -1016,11 +1173,10 @@ class SemiSupervisedTrainingPlan(TrainingPlan):
         input_kwargs.update(self.loss_kwargs)
         _, _, loss_output = self.forward(full_dataset, loss_kwargs=input_kwargs)
         loss = loss_output.loss
-        self.log(
+        self._log_metric(
             "train_loss",
             loss,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
+            "train",
             batch_size=loss_output.n_obs_minibatch,
             prog_bar=True,
         )
@@ -1048,11 +1204,10 @@ class SemiSupervisedTrainingPlan(TrainingPlan):
         input_kwargs.update(self.loss_kwargs)
         _, _, loss_output = self.forward(full_dataset, loss_kwargs=input_kwargs)
         loss = loss_output.loss
-        self.log(
+        self._log_metric(
             "validation_loss",
             loss,
-            on_step=self.on_step,
-            on_epoch=self.on_epoch,
+            "validation",
             batch_size=loss_output.n_obs_minibatch,
         )
         self.compute_and_log_metrics(loss_output, self.val_metrics, "validation")
@@ -1190,23 +1345,7 @@ class SemiSupervisedAdversarialTrainingPlan(SemiSupervisedTrainingPlan):
         self.scale_adversarial_loss = scale_adversarial_loss
         self.automatic_optimization = False
 
-    def loss_adversarial_classifier(self, z, batch_index, predict_true_class=True):
-        """Loss for adversarial classifier."""
-        n_classes = self.n_output_classifier
-        cls_logits = torch.nn.LogSoftmax(dim=1)(self.adversarial_classifier(z))
-
-        if predict_true_class:
-            cls_target = torch.nn.functional.one_hot(batch_index.squeeze(-1), n_classes)
-        else:
-            one_hot_batch = torch.nn.functional.one_hot(batch_index.squeeze(-1), n_classes)
-            # place zeroes where the true label is
-            cls_target = (~one_hot_batch.bool()).float()
-            cls_target = cls_target / (n_classes - 1)
-
-        l_soft = cls_logits * cls_target
-        loss = -l_soft.sum(dim=1).mean()
-
-        return loss
+    loss_adversarial_classifier = AdversarialTrainingPlan.loss_adversarial_classifier
 
     def training_step(self, batch, batch_idx):
         """Training step for semi-supervised training."""
@@ -1245,14 +1384,8 @@ class SemiSupervisedAdversarialTrainingPlan(SemiSupervisedTrainingPlan):
         if self.adversarial_classifier is not False:
             fool_loss = self.loss_adversarial_classifier(z, batch_tensor, False)
             loss += fool_loss * kappa
-            self.log(
-                "adversarial_loss",
-                fool_loss,
-                on_step=self.on_step,
-                on_epoch=self.on_epoch,
-                prog_bar=True,
-            )
-        self.log("train_loss", loss, on_step=self.on_step, on_epoch=self.on_epoch, prog_bar=True)
+            self._log_metric("adversarial_loss", fool_loss, "train", batch=batch, prog_bar=True)
+        self._log_metric("train_loss", loss, "train", batch=batch, prog_bar=True)
         if self.on_step:
             self.trainer.logger.log_metrics(
                 {"train_loss_step": loss},

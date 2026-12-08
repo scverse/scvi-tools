@@ -17,7 +17,7 @@ from scvi.external.vivs._constants import VIVS_REGISTRY_KEYS
 from scvi.external.vivs._module import VIVSModule
 from scvi.model.base import BaseModelClass, UnsupervisedTrainingMixin, VAEMixin
 from scvi.module import VAE
-from scvi.utils import dependencies, setup_anndata_dsp, track
+from scvi.utils import setup_anndata_dsp, track
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -25,6 +25,15 @@ if TYPE_CHECKING:
     from anndata import AnnData
 
 logger = logging.getLogger(__name__)
+
+# Upper bound on the number of elements of the ``(n_perturbations, n_cells, n_genes)`` perturbed
+# inputs materialized at once when vmapping over genes / gene groups.
+_VMAP_MAX_ELEMENTS = 2**26
+
+
+def _vmap_chunk_size(n_cells: int, n_genes: int) -> int:
+    """Number of vmapped perturbations evaluated per chunk."""
+    return max(_VMAP_MAX_ELEMENTS // max(n_cells * n_genes, 1), 1)
 
 
 class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
@@ -443,9 +452,12 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             return self.module.xy_module(xy_input, y)["all_loss"].sum(0)
 
         gene_ids = torch.arange(n_genes, device=x.device)
-        return torch.vmap(_statistic_for_gene, in_dims=(0, 1), randomness="different")(
-            gene_ids, x_tilde
-        )
+        return torch.vmap(
+            _statistic_for_gene,
+            in_dims=(0, 1),
+            randomness="different",
+            chunk_size=_vmap_chunk_size(x.shape[0], n_genes),
+        )(gene_ids, x_tilde)
 
     def _compute_gene_statistic(
         self,
@@ -486,7 +498,8 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             )
             scale = generative_out["px"].scale
             x_sum += scale.sum(0)
-            xx_sum += torch.bmm(scale.unsqueeze(-1), scale.unsqueeze(1)).sum(0)
+            # Sum of per-cell outer products, without the (n_cells, n_genes, n_genes) temporary.
+            xx_sum += scale.T @ scale
             n_obs += x.shape[0]
 
         x_mean = (x_sum / n_obs).unsqueeze(0)
@@ -496,7 +509,6 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         corr = d @ cov @ d
         return corr.cpu().numpy()
 
-    @dependencies("fastcluster")
     def get_gene_groupings(
         self,
         adata: AnnData | None = None,
@@ -505,6 +517,10 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         n_clusters_list: list[int] | None = None,
     ):
         """Hierarchically cluster genes by their decoder-scale correlation.
+
+        The linkage is computed with ``fastcluster`` when it is installed and with
+        :func:`scipy.cluster.hierarchy.linkage` otherwise. Both give the same clustering, up to
+        the order in which tied distances are merged.
 
         Parameters
         ----------
@@ -515,7 +531,10 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         n_clusters_list
             Cluster-count resolutions to compute a partition for.
         """
-        import fastcluster
+        try:
+            from fastcluster import linkage
+        except ImportError:
+            from scipy.cluster.hierarchy import linkage
 
         assert n_clusters_list is not None
         adata = self._validate_anndata(adata)
@@ -526,7 +545,7 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
         pseudo_dist = pseudo_dist - np.diag(np.diag(pseudo_dist))
         dist_vec = squareform(pseudo_dist, checks=False)
 
-        Z = fastcluster.linkage(dist_vec, method=method)
+        Z = linkage(dist_vec, method=method)
         Z = hierarchy.optimal_leaf_ordering(Z, dist_vec)
         gene_order = hierarchy.leaves_list(Z)
         gene_order = adata.var_names[gene_order].values
@@ -660,9 +679,12 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
 
         if use_vmap:
             try:
-                return torch.vmap(_statistic_for_group, in_dims=1, randomness="different")(
-                    group_oh
-                )
+                return torch.vmap(
+                    _statistic_for_group,
+                    in_dims=1,
+                    randomness="different",
+                    chunk_size=_vmap_chunk_size(x.shape[0], x.shape[1]),
+                )(group_oh)
             except RuntimeError as e:
                 raise RuntimeError(
                     "Out of memory while vmapping over gene groups. Try setting use_vmap=False."

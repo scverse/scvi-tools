@@ -210,3 +210,196 @@ def test_fused_optimizer_falls_back_when_the_backend_rejects_it():
     optimizer = plan._optimizer_creator_fn(RejectsFused)(params)
     assert not optimizer.defaults.get("fused")
     assert isinstance(optimizer, RejectsFused)
+
+
+# ---------------------------------------------------------------------------
+# Epoch-level metrics are accumulated on the device and logged once per epoch
+# ---------------------------------------------------------------------------
+
+
+def _history_frames(model):
+    return {key: frame.copy() for key, frame in model.history.items()}
+
+
+def _assert_same_history(new, old):
+    import pandas as pd
+
+    assert list(new) == list(old)
+    for key in old:
+        pd.testing.assert_frame_equal(new[key], old[key], check_exact=True)
+
+
+def _train_seeded(make_model, train_kwargs, accumulate, monkeypatch):
+    from scvi.train._trainingplans import TrainingPlan as _TrainingPlan
+
+    with monkeypatch.context() as patch:
+        if not accumulate:
+            # the previous behaviour: every value goes through ``LightningModule.log``
+            patch.setattr(_TrainingPlan, "_log_at_epoch_end", lambda self, mode: False)
+        scvi.settings.seed = 1
+        model = make_model()
+        model.train(**train_kwargs)
+    return model
+
+
+def _scvi_model():
+    scvi.settings.seed = 0
+    adata = synthetic_iid(batch_size=200, n_genes=40)
+    SCVI.setup_anndata(adata, batch_key="batch", labels_key="labels")
+    return lambda: SCVI(adata, n_latent=4)
+
+
+def _scanvi_model():
+    scvi.settings.seed = 0
+    adata = synthetic_iid(batch_size=200, n_genes=40, n_labels=3)
+    scvi.model.SCANVI.setup_anndata(
+        adata, batch_key="batch", labels_key="labels", unlabeled_category="label_0"
+    )
+    return lambda: scvi.model.SCANVI(adata, n_latent=4)
+
+
+def _totalvi_model():
+    scvi.settings.seed = 0
+    adata = synthetic_iid(batch_size=200, n_genes=40)
+    protein = adata.obsm["protein_expression"].copy()
+    protein[adata.obs["batch"] == "batch_0", :10] = 0  # missing proteins: masked loss
+    adata.obsm["protein_expression"] = protein
+    scvi.model.TOTALVI.setup_anndata(
+        adata,
+        batch_key="batch",
+        protein_expression_obsm_key="protein_expression",
+        protein_names_uns_key="protein_names",
+    )
+    return lambda: scvi.model.TOTALVI(adata, n_latent=4)
+
+
+_BASE_TRAIN_KWARGS = {
+    "max_epochs": 3,
+    "accelerator": "cpu",
+    "train_size": 0.7,
+    "batch_size": 64,
+    "check_val_every_n_epoch": 1,
+    "enable_progress_bar": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("make_model", "extra_kwargs"),
+    [
+        (_scvi_model, {}),
+        (_scvi_model, {"train_size": 1.0, "check_val_every_n_epoch": None}),
+        (
+            _scvi_model,
+            {"early_stopping": True, "plan_kwargs": {"reduce_lr_on_plateau": True}},
+        ),
+        (_scanvi_model, {}),
+        (_totalvi_model, {}),
+        (
+            _totalvi_model,
+            {
+                "plan_kwargs": {
+                    "reduce_lr_on_plateau": True,
+                    "lr_patience": 1,
+                    "lr_scheduler_metric": "elbo_train",
+                }
+            },
+        ),
+    ],
+    ids=["scvi", "scvi-no-validation", "scvi-plateau-es", "scanvi", "totalvi", "totalvi-train-lr"],
+)
+def test_epoch_end_logging_gives_the_same_history_as_logging_every_step(
+    make_model, extra_kwargs, monkeypatch
+):
+    train_kwargs = {**_BASE_TRAIN_KWARGS, **extra_kwargs}
+    factory = make_model()
+    new = _history_frames(_train_seeded(factory, train_kwargs, True, monkeypatch))
+    old = _history_frames(_train_seeded(factory, train_kwargs, False, monkeypatch))
+    _assert_same_history(new, old)
+    assert "elbo_train" in new
+    assert "reconstruction_loss_train" in new
+    if train_kwargs.get("check_val_every_n_epoch"):
+        assert len(new["elbo_validation"]) == train_kwargs["max_epochs"]
+
+
+def test_epoch_end_logging_skips_per_step_log_calls(monkeypatch):
+    import lightning.pytorch as pl
+
+    from scvi.train._trainingplans import _EpochEndMetricLogger
+
+    factory = _scvi_model()
+    names = []
+    original = pl.LightningModule.log
+
+    def spy(self, name, *args, **kwargs):
+        names.append((name, self._current_fx_name))
+        return original(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(pl.LightningModule, "log", spy)
+    scvi.settings.seed = 1
+    model = factory()
+    model.train(**_BASE_TRAIN_KWARGS)
+    n_epochs = _BASE_TRAIN_KWARGS["max_epochs"]
+    from_steps = [name for name, fx in names if fx in ("training_step", "validation_step")]
+    # only the per-step ``kl_weight`` is still logged from the steps
+    assert set(from_steps) == {"kl_weight"}
+    epoch_end = [name for name, fx in names if fx.endswith("epoch_end")]
+    for mode in ("train", "validation"):
+        for metric in ("elbo", "reconstruction_loss", "kl_local", "kl_global"):
+            assert epoch_end.count(f"{metric}_{mode}") == n_epochs
+    assert epoch_end.count("train_loss") == n_epochs
+    assert epoch_end.count("validation_loss") == n_epochs
+    callbacks = [c for c in model.trainer.callbacks if isinstance(c, _EpochEndMetricLogger)]
+    assert len(callbacks) == 1
+    assert model.trainer.callbacks[0] is callbacks[0]
+    # the torchmetrics objects are still there for subclasses and external code
+    plan = model.trainer.lightning_module
+    assert set(plan.train_metrics) == {
+        "elbo_train",
+        "reconstruction_loss_train",
+        "kl_local_train",
+        "kl_global_train",
+    }
+    assert "elbo_validation" in plan.val_metrics
+
+
+def test_on_step_logging_still_logs_every_step(monkeypatch):
+    factory = _scvi_model()
+    kwargs = {
+        **_BASE_TRAIN_KWARGS,
+        "plan_kwargs": {"on_step": True},
+        "log_every_n_steps": 1,
+    }
+    new = _history_frames(_train_seeded(factory, kwargs, True, monkeypatch))
+    old = _history_frames(_train_seeded(factory, kwargs, False, monkeypatch))
+    _assert_same_history(new, old)
+    assert "train_loss_step" in new
+    assert "elbo_train_epoch" in new
+    assert len(new["train_loss_step"]) > _BASE_TRAIN_KWARGS["max_epochs"]
+
+
+def test_compute_and_log_metrics_with_other_metrics_uses_the_torchmetrics_objects(monkeypatch):
+    """A caller passing its own metric collection gets the previous behaviour."""
+    from scvi.module.base import LossOutput
+
+    # ``use_sync_dist`` asks the trainer; this plan is not attached to one
+    monkeypatch.setattr(TrainingPlan, "use_sync_dist", property(lambda self: False))
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    SCVI.setup_anndata(adata)
+    plan = TrainingPlan(SCVI(adata).module)
+    _, _, _, _, collection = plan._create_elbo_metric_components("train", n_total=10)
+    logged = []
+    plan.log_dict = lambda metrics, **kwargs: logged.append(metrics)
+    loss_output = LossOutput(
+        loss=torch.tensor(3.0),
+        reconstruction_loss=torch.tensor([1.0, 2.0]),
+        kl_local=torch.tensor([0.5, 0.25]),
+    )
+    plan.compute_and_log_metrics(loss_output, collection, "train")
+    assert logged == [collection]
+    torch.testing.assert_close(
+        collection["reconstruction_loss_train"].compute(), torch.tensor(1.5)
+    )
+    # without a trainer the plan's own metrics are updated directly as well
+    plan.compute_and_log_metrics(loss_output, plan.train_metrics, "train")
+    assert logged[-1] is plan.train_metrics
+    torch.testing.assert_close(plan.kl_local_train.compute(), torch.tensor(0.375))

@@ -186,6 +186,55 @@ def test_hub_model_load(request, save_path):
         print(hmo.model)
 
 
+def test_hub_model_load_external_model(request, save_path):
+    """Models in scvi.external load, also when the metadata records scvi.model as parent."""
+    adata = synthetic_iid()
+    scvi.external.RNAStereoscope.setup_anndata(adata, labels_key="labels")
+    model = scvi.external.RNAStereoscope(adata)
+    model.train(1)
+    test_save_path = os.path.join(save_path, request.node.name)
+    model.save(test_save_path, overwrite=True, save_anndata=True)
+
+    # the parent module is inferred from the model class
+    hm = HubMetadata.from_dir(test_save_path, anndata_version=anndata.__version__)
+    assert hm.model_parent_module == "scvi.external"
+    hmch = HubModelCardHelper.from_dir(
+        test_save_path, license_info="cc-by-4.0", anndata_version=anndata.__version__
+    )
+    assert hmch.model_parent_module == "scvi.external"
+    hmo = HubModel(test_save_path, metadata=hm, model_card=hmch.model_card)
+    assert isinstance(hmo.model, scvi.external.RNAStereoscope)
+
+    # metadata of models uploaded before the parent module was inferred
+    hm_old = HubMetadata(scvi.__version__, anndata.__version__, "RNAStereoscope")
+    assert hm_old.model_parent_module == _SCVI_HUB.DEFAULT_PARENT_MODULE
+    hmo = HubModel(test_save_path, metadata=hm_old, model_card=hmch.model_card)
+    assert isinstance(hmo.model, scvi.external.RNAStereoscope)
+
+    # an unknown class raises a clear error
+    hm_bad = HubMetadata(scvi.__version__, anndata.__version__, "NotAModel")
+    hmo = HubModel(test_save_path, metadata=hm_bad, model_card=hmch.model_card)
+    with pytest.raises(ValueError, match="NotAModel not found"):
+        print(hmo.model)
+
+    # a custom parent module never falls back to a same-named built-in model class
+    hm_custom = HubMetadata(
+        scvi.__version__,
+        anndata.__version__,
+        "RNAStereoscope",
+        model_parent_module="not_a_real_package.models",
+    )
+    hmo = HubModel(test_save_path, metadata=hm_custom, model_card=hmch.model_card)
+    with pytest.raises(ModuleNotFoundError):
+        print(hmo.model)
+    hm_custom = HubMetadata(
+        scvi.__version__, anndata.__version__, "RNAStereoscope", model_parent_module="scvi.hub"
+    )
+    hmo = HubModel(test_save_path, metadata=hm_custom, model_card=hmch.model_card)
+    with pytest.raises(AttributeError):
+        print(hmo.model)
+
+
 @pytest.mark.parametrize("save_anndata", [True, False])
 def test_hub_model_save(save_anndata: bool, save_path: str):
     model = prep_model()
@@ -218,6 +267,32 @@ def test_hub_model_save(save_anndata: bool, save_path: str):
 
 def test_prep_scvi_hub_model(save_path: str) -> HubModel:
     prep_scvi_hub_model(save_path)
+
+
+def test_hub_model_read_mudata(save_path: str, monkeypatch):
+    import mudata
+    import mudata._core.io as mudata_io
+
+    hub_model = prep_scvi_no_anndata_hub_model(save_path)
+    hub_model.read_mudata()
+    assert hub_model._adata is None
+
+    # mudata < 0.4 passes anndata >= 0.13's ``layers[None]`` (backing X) to write_elem;
+    # drop it, as scvi.autotune._experiment._write_mudata_compat does
+    write_elem = mudata_io.write_elem
+
+    def write_elem_without_none_layer(store, k, elem, **kwargs):
+        if k == "layers" and isinstance(elem, dict) and None in elem:
+            elem = {key: val for key, val in elem.items() if key is not None}
+        return write_elem(store, k, elem, **kwargs)
+
+    monkeypatch.setattr(mudata_io, "write_elem", write_elem_without_none_layer)
+    mdata = mudata.MuData({"rna": synthetic_iid()})
+    mdata.write_h5mu(hub_model._mudata_path)
+    monkeypatch.undo()
+    hub_model.read_mudata()
+    assert isinstance(hub_model._adata, mudata.MuData)
+    assert hub_model._adata.mod_names == ["rna"]
 
 
 @pytest.mark.private

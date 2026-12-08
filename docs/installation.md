@@ -11,6 +11,7 @@ For the basic CPU version run:
 ```bash
 pip install -U scvi-tools
 ```
+
 or
 
 ```bash
@@ -23,6 +24,7 @@ To install scvi-tools with Nvidia GPU CUDA support, for Linux Systems
 ```bash
 pip install -U scvi-tools[cuda]
 ```
+
 And for Apple Silicon metal (MPS) support:
 
 ```bash
