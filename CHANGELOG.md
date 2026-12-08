@@ -3,6 +3,52 @@
 Starting from version 0.20.1, this format is based on [Keep a Changelog], and this project adheres
 to [Semantic Versioning]. The full commit history is available in the [commit logs](https://github.com/scverse/scvi-tools/commits/).
 
+## Version 1.6
+
+### 1.6.0 (unreleased)
+
+#### Added
+
+- Add `chunk_size` and `preload_nchunks` to {class}`scvi.dataloaders.AnnDataLoader` (also
+  through `datasplitter_kwargs` in `train`): shuffles contiguous chunks instead of single
+  observations, which speeds up training on {class}`~anndata.AnnData` objects backed on disk.
+  Experimental and off by default {pr}`4138`.
+
+- Add `batch_size` to {class}`scvi.criticism.PosteriorPredictiveCheck`; it defaults to
+  `scvi.settings.batch_size` instead of a fixed 32 {pr}`4138`.
+
+- Add `transform_batch` to {meth}`scvi.external.METHYLVI.get_normalized_methylation` {pr}`4138`.
+
+#### Changed
+
+- Faster training with lower memory use, with the same training history up to float32 rounding:
+  ELBO terms are accumulated on the device and logged once per epoch when `on_step=False`
+  (default) instead of every step; {class}`~scvi.distributions.ZeroInflatedNegativeBinomial` and
+  {class}`~scvi.distributions.NegativeBinomialMixture` validate the sample only with
+  `validate_args=True`, as {class}`~scvi.distributions.NegativeBinomial` already did; the negative
+  binomial log-likelihoods take fewer passes over memory and compute `lgamma(theta)` before
+  broadcasting; and `compile=True` no longer breaks the graph in `VAE.loss` {pr}`4138`.
+
+- Faster downstream methods with lower peak memory: posterior samples are averaged on the device
+  and written into a preallocated output in `get_normalized_expression` and
+  `get_likelihood_parameters`; the encoder runs once per minibatch for a list of
+  `transform_batch`; differential expression subsamples cells before decoding when weights are
+  uniform, and computes raw count statistics in one pass; `posterior_predictive_sample` and
+  {class}`scvi.criticism.PosteriorPredictiveCheck` build and reduce sparse arrays directly; and
+  `get_marginal_ll` evaluates several Monte Carlo samples per pass on CUDA for
+  {class}`scvi.model.SCVI` and {class}`scvi.model.LinearSCVI`. Seeded results of these methods
+  change, with the same distribution {pr}`4138`.
+
+- Faster data loading: non-CSR sparse matrices are converted to CSR once instead of being sliced
+  every minibatch, covariate data frames are converted to arrays once, the semi-supervised loader
+  groups labels in one pass and no longer keeps every labelled minibatch in memory, and
+  {func}`scvi.data.poisson_gene_selection` uses the closed form of its zero-enrichment probability
+  instead of Monte Carlo sampling, so its result is now deterministic {pr}`4138`.
+
+- Faster, lower-memory {class}`scvi.external.MRVI` (distances, differential expression and
+  abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
+  {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
+
 ## Version 1.5
 
 ### 1.5.3 (2026-12-08)

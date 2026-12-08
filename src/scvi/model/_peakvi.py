@@ -20,6 +20,7 @@ from scvi.data.fields import (
 )
 from scvi.model._utils import (
     _get_batch_code_from_category,
+    _get_feature_mask,
     scatac_raw_counts_properties,
 )
 from scvi.model.base import UnsupervisedTrainingMixin
@@ -376,15 +377,13 @@ class PEAKVI(ArchesMixin, RNASeqMixin, VAEMixin, UnsupervisedTrainingMixin, Base
                 region_mask = slice(None)
             else:
                 all_regions = adata.var_names
-                region_mask = [region in region_list for region in all_regions]
+                region_mask = _get_feature_mask(all_regions, region_list)
         else:
             post = dataloader
             transform_batch = [None]
             all_regions = np.asarray(self.get_var_names())
             region_mask = (
-                slice(None)
-                if region_list is None
-                else [region in region_list for region in all_regions]
+                slice(None) if region_list is None else _get_feature_mask(all_regions, region_list)
             )
 
         if threshold is not None and (threshold < 0 or threshold > 1):

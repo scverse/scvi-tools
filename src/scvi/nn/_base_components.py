@@ -220,6 +220,12 @@ class FCLayers(nn.Module):
     def _apply_batch_norm(self, layer: nn.Module, x: torch.Tensor, **kwargs) -> torch.Tensor:
         """Apply a batch-norm layer, handling the 3D (and MPS) case."""
         if x.dim() == 3:
+            if not layer.training and layer.track_running_stats:
+                # With running statistics the normalisation is the same affine map for every
+                # element, so the (n_samples, n_obs, n_hidden) input is normalised in a single
+                # call instead of one call per sample. In training mode each sample has to
+                # keep its own batch statistics, so the per-sample loop below is kept.
+                return layer(x.reshape(-1, x.size(-1))).reshape(x.shape)
             if x.device.type == "mps" and not _mps_supports_batchnorm_slice():
                 return torch.cat([(layer(slice_x.clone())).unsqueeze(0) for slice_x in x], dim=0)
             return torch.cat([layer(slice_x).unsqueeze(0) for slice_x in x], dim=0)

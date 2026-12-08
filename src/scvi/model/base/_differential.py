@@ -12,6 +12,7 @@ from sklearn.mixture import GaussianMixture
 from scvi import REGISTRY_KEYS, settings
 from scvi._types import Number
 from scvi.data import AnnDataManager
+from scvi.model._utils import _sparse_group_mean
 
 logger = logging.getLogger(__name__)
 
@@ -297,8 +298,8 @@ class DifferentialComputation:
             if pseudocounts is None:
                 logger.debug("Estimating pseudocounts offset from the data")
                 x = self.adata_manager.get_from_registry(REGISTRY_KEYS.X_KEY)
-                where_zero_a = np.asarray(np.mean(x[idx1], 0)).flatten() < threshold_counts
-                where_zero_b = np.asarray(np.mean(x[idx2], 0)).flatten() < threshold_counts
+                where_zero_a = _sparse_group_mean(x, idx1) < threshold_counts
+                where_zero_b = _sparse_group_mean(x, idx2) < threshold_counts
                 pseudocounts = estimate_pseudocounts_offset(
                     scales_a=scales_1,
                     scales_b=scales_2,
@@ -341,8 +342,12 @@ class DifferentialComputation:
                         "change_fn should take exactly three parameters as inputs; "
                         "m1_domain_fn one parameter."
                     )
+                # A NumPy float64 scalar would upcast the (n_samples, n_vars) float32 samples to
+                # float64 in ``change_fn``; compute in the precision of the samples instead.
+                legacy_dtype = _legacy_change_dtype(scales_1, pseudocounts)
+                pseudocounts_ = _cast_scalar_like(pseudocounts, scales_1)
                 try:
-                    change_distribution = change_fn(scales_1, scales_2, pseudocounts)
+                    change_distribution = change_fn(scales_1, scales_2, pseudocounts_)
                     is_de_plus, is_de_minus = m1_domain_fn(change_distribution)
                     delta_ = (
                         estimate_delta(lfc_means=change_distribution.mean(0))
@@ -362,11 +367,12 @@ class DifferentialComputation:
                 else:
                     proba_de = np.maximum(proba_m1, proba_m2)
                 change_distribution_props = describe_continuous_distrib(
-                    samples=change_fn(scales_1, scales_2, 1e-3 * pseudocounts),
+                    samples=change_fn(scales_1, scales_2, 1e-3 * pseudocounts_),
                     credible_intervals_levels=cred_interval_lvls,
                 )  # reduced pseudocounts to correctly estimate log-fold change.
                 change_distribution_props = {
-                    "lfc_" + key: val for (key, val) in change_distribution_props.items()
+                    "lfc_" + key: _restore_dtype(val, legacy_dtype)
+                    for (key, val) in change_distribution_props.items()
                 }
 
                 res = dict(
@@ -494,6 +500,38 @@ class DifferentialComputation:
                 raise ValueError("Mask must be same length as adata.")
             selection = np.asarray(np.where(selection)[0].ravel())
         return selection
+
+
+def _cast_scalar_like(value, samples):
+    """Cast a real scalar to the floating dtype of ``samples`` (no-op for anything else)."""
+    if (
+        isinstance(samples, np.ndarray)
+        and np.issubdtype(samples.dtype, np.floating)
+        and np.ndim(value) == 0
+        and isinstance(value, (int, float, np.integer, np.floating))
+        and not isinstance(value, bool)
+    ):
+        return samples.dtype.type(value)
+    return value
+
+
+def _legacy_change_dtype(samples, pseudocounts):
+    """Dtype that ``samples + pseudocounts`` has without casting ``pseudocounts`` first."""
+    if not isinstance(samples, np.ndarray) or not np.issubdtype(samples.dtype, np.floating):
+        return None
+    try:
+        return (np.zeros(1, dtype=samples.dtype) + pseudocounts).dtype
+    except (TypeError, ValueError):
+        return None
+
+
+def _restore_dtype(value, dtype):
+    """Cast a summary array back to ``dtype`` so that output dtypes are unchanged."""
+    if dtype is None or not isinstance(value, np.ndarray):
+        return value
+    if not np.issubdtype(value.dtype, np.floating) or not np.issubdtype(dtype, np.floating):
+        return value
+    return value.astype(dtype, copy=False)
 
 
 def estimate_delta(lfc_means: list[np.ndarray], coef=0.6, min_thres=0.1):

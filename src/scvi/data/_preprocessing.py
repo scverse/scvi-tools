@@ -9,18 +9,11 @@ import pandas as pd
 import torch
 from scipy.sparse import issparse
 
-from scvi.distributions._utils import _needs_cpu_detour
 from scvi.model._utils import parse_device_args
 from scvi.utils import dependencies, track
 from scvi.utils._docstrings import devices_dsp
 
 from ._utils import _check_nonnegative_integers
-
-
-def _binomial_probe(count: torch.Tensor) -> torch.Tensor:
-    """Single-tensor probe for ``torch.binomial``, matching the ``_mps_supports`` signature."""
-    return torch.binomial(count, torch.full_like(count, 0.5))
-
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,8 +44,10 @@ def poisson_gene_selection(
     This is based on M3Drop: https://github.com/tallulandrews/M3Drop
     The method accounts for library size internally, a raw count matrix should be provided.
 
-    Instead of Z-test, enrichment of zeros is quantified by posterior
-    probabilities from a binomial model, computed through sampling.
+    Instead of Z-test, enrichment of zeros is quantified by the probability that a draw from
+    a Bernoulli distribution with the observed fraction of zeros exceeds a draw from a Bernoulli
+    distribution with the expected fraction of zeros. This probability is computed exactly, as
+    ``observed_fraction_zeros * (1 - expected_fraction_zeros)``.
 
 
     Parameters
@@ -71,13 +66,15 @@ def poisson_gene_selection(
     inplace
         Whether to place calculated metrics in `.var` or return them.
     n_samples
-        The number of Binomial samples to use to estimate the posterior probability
-        of enrichment of zeros for each gene.
+        No longer used. The probability of enrichment of zeros used to be estimated from this
+        many samples; it is now computed in closed form, which is what the estimate converged
+        to. Kept for backwards compatibility.
     batch_key
         key in adata.obs that contains batch info. If None, do not use batch info.
         Default: ``None``.
     silent
-        If ``True``, disables the progress bar.
+        No longer used, as there is no sampling loop to report progress on. Kept for backwards
+        compatibility.
     minibatch_size
         Size of temporary matrix for incremental calculation. Larger is faster but
         requires more RAM or GPU memory. (The default should be fine unless
@@ -158,26 +155,11 @@ def poisson_gene_selection(
         ).sum(1)
         expected_fraction_zeros /= data.shape[0]
 
-        # Compute probability of enriched zeros through sampling from Binomial distributions.
-        needs_cpu_detour = _needs_cpu_detour(device.type == "mps", _binomial_probe)
-        if needs_cpu_detour:
-            observed_zero = torch.distributions.Binomial(probs=observed_fraction_zeros.to("cpu"))
-            expected_zero = torch.distributions.Binomial(probs=expected_fraction_zeros.to("cpu"))
-        else:
-            observed_zero = torch.distributions.Binomial(probs=observed_fraction_zeros)
-            expected_zero = torch.distributions.Binomial(probs=expected_fraction_zeros)
-
-        extra_zeros = torch.zeros(expected_fraction_zeros.shape, device=device)
-        for _ in track(
-            range(n_samples),
-            description="Sampling from binomial...",
-            disable=silent,
-            style="tqdm",  # do not change
-        ):
-            obs_exp_bool_mat = observed_zero.sample() > expected_zero.sample()
-            extra_zeros += obs_exp_bool_mat.to(device) if needs_cpu_detour else obs_exp_bool_mat
-
-        prob_zero_enrichment = (extra_zeros / n_samples).cpu().numpy()
+        # Probability of enriched zeros: P(o > e) for o ~ Bernoulli(observed_fraction_zeros) and
+        # e ~ Bernoulli(expected_fraction_zeros), i.e. P(o = 1) * P(e = 0).
+        prob_zero_enrichment = (
+            (observed_fraction_zeros * (1.0 - expected_fraction_zeros)).cpu().numpy()
+        )
 
         obs_frac_zeros = observed_fraction_zeros.cpu().numpy()
         exp_frac_zeros = expected_fraction_zeros.cpu().numpy()
@@ -187,7 +169,6 @@ def poisson_gene_selection(
         del total_counts
         del expected_fraction_zeros
         del observed_fraction_zeros
-        del extra_zeros
 
         prob_zero_enrichments.append(prob_zero_enrichment.reshape(1, -1))
         obs_frac_zeross.append(obs_frac_zeros.reshape(1, -1))
@@ -362,6 +343,39 @@ def organize_multiome_anndatas(
     return res_anndata.copy()
 
 
+_DNA_UNKNOWN_CODE = 255
+_DNA_CODE_LOOKUP = np.full(256, _DNA_UNKNOWN_CODE, dtype=np.uint8)
+_DNA_CODE_LOOKUP[np.frombuffer(b"ACGT", dtype=np.uint8)] = np.arange(4, dtype=np.uint8)
+
+
+def _dna_seqs_to_codes(seqs: list[str], seq_len: int) -> np.ndarray:
+    """Encode DNA sequences as integers, like :func:`_dna_to_code` applied to each nucleotide.
+
+    Parameters
+    ----------
+    seqs
+        Upper-case sequences of at most ``seq_len`` nucleotides.
+    seq_len
+        Number of columns of the output. Positions past the end of a sequence are treated like
+        any nucleotide other than A, C, G or T.
+
+    Returns
+    -------
+    Array of shape ``(len(seqs), seq_len)`` and dtype ``int64``.
+    """
+    codes = np.full((len(seqs), seq_len), _DNA_UNKNOWN_CODE, dtype=np.uint8)
+    for i, seq in enumerate(seqs):
+        encoded = np.frombuffer(seq.encode("ascii", errors="replace"), dtype=np.uint8)
+        codes[i, : len(encoded)] = _DNA_CODE_LOOKUP[encoded]
+    codes = codes.astype(np.int64)
+    unknown = codes == _DNA_UNKNOWN_CODE
+    n_unknown = int(unknown.sum())
+    if n_unknown > 0:
+        # scBasset does this
+        codes[unknown] = np.random.randint(0, 3, size=n_unknown)
+    return codes
+
+
 def _dna_to_code(nt: str) -> int:
     if nt == "A":
         return 0
@@ -443,6 +457,7 @@ def add_dna_sequence(
     chroms = adata.var[chr_var_key].unique()
     df = adata.var[[chr_var_key, start_var_key, end_var_key]]
     seq_dfs = []
+    seq_strs = []
 
     for chrom in track(chroms):
         chrom_df = df[df[chr_var_key] == chrom]
@@ -454,13 +469,21 @@ def add_dna_sequence(
         for start, end in zip(block_starts, block_ends - 1, strict=True):
             seq = str(g.get_seq(chrom, start, end)).upper()
             seqs.append(list(seq))
+            seq_strs.append(seq)
 
         assert len(seqs) == len(chrom_df)
         seq_dfs.append(pd.DataFrame(seqs, index=chrom_df.index))
 
-    sequence_df = pd.concat(seq_dfs, axis=0).loc[adata.var_names]
+    unordered_sequence_df = pd.concat(seq_dfs, axis=0)
+    sequence_df = unordered_sequence_df.loc[adata.var_names]
     adata.varm[sequence_varm_key] = sequence_df
-    adata.varm[code_varm_key] = sequence_df.map(_dna_to_code)
+    # Encode from the sequence strings rather than calling ``_dna_to_code`` once per nucleotide.
+    code_df = pd.DataFrame(
+        _dna_seqs_to_codes(seq_strs, unordered_sequence_df.shape[1]),
+        index=unordered_sequence_df.index,
+        columns=unordered_sequence_df.columns,
+    ).loc[adata.var_names]
+    adata.varm[code_varm_key] = code_df
 
 
 def reads_to_fragments(
