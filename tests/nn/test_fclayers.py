@@ -278,3 +278,96 @@ def test_residual_matches_manual_skip_connections():
         h = out
 
     assert torch.allclose(fc(x), h, atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# _apply_batch_norm: eval mode normalises all samples in one call
+# ---------------------------------------------------------------------------
+
+
+def _randomised_batch_norm(n_features):
+    bn = nn.BatchNorm1d(n_features, momentum=0.01, eps=0.001)
+    with torch.no_grad():
+        bn.running_mean.normal_()
+        bn.running_var.uniform_(0.5, 2.0)
+        bn.weight.normal_()
+        bn.bias.normal_()
+    return bn
+
+
+def test_apply_batch_norm_3d_eval_is_one_call_with_per_sample_values():
+    """Running statistics make BN elementwise, so flattening the samples changes nothing."""
+    n_samples, n_obs, n_features = 6, 5, 4
+    fc = FCLayers(n_in=3, n_out=n_features, use_batch_norm=True, dropout_rate=0.0)
+    bn = _randomised_batch_norm(n_features).eval()
+    x = torch.randn(n_samples, n_obs, n_features)
+
+    calls = []
+    handle = bn.register_forward_hook(lambda mod, args, out: calls.append(args[0].shape))
+    result = fc._apply_batch_norm(bn, x)
+    handle.remove()
+
+    assert calls == [torch.Size([n_samples * n_obs, n_features])]
+    expected = torch.cat([bn(s).unsqueeze(0) for s in x], dim=0)
+    assert result.shape == x.shape
+    torch.testing.assert_close(result, expected, rtol=0, atol=1e-6)
+    # non-contiguous input (e.g. a permuted or expanded tensor) is handled too
+    x_nc = torch.randn(n_obs, n_samples, n_features).transpose(0, 1)
+    assert not x_nc.is_contiguous()
+    torch.testing.assert_close(
+        fc._apply_batch_norm(bn, x_nc),
+        torch.cat([bn(s).unsqueeze(0) for s in x_nc], dim=0),
+        rtol=0,
+        atol=1e-6,
+    )
+
+
+def test_apply_batch_norm_3d_train_keeps_per_sample_statistics():
+    """In training mode each sample is normalised with its own batch statistics."""
+    n_samples, n_obs, n_features = 3, 8, 4
+    fc = FCLayers(n_in=3, n_out=n_features, use_batch_norm=True, dropout_rate=0.0)
+    x = torch.randn(n_samples, n_obs, n_features) * torch.tensor([1.0, 5.0, 25.0]).view(3, 1, 1)
+
+    torch.manual_seed(0)
+    bn = _randomised_batch_norm(n_features).train()
+    reference = _randomised_batch_norm(n_features).train()
+    reference.load_state_dict(bn.state_dict())
+
+    calls = []
+    handle = bn.register_forward_hook(lambda mod, args, out: calls.append(args[0].shape))
+    result = fc._apply_batch_norm(bn, x)
+    handle.remove()
+
+    assert calls == [torch.Size([n_obs, n_features])] * n_samples
+    expected = torch.cat([reference(s).unsqueeze(0) for s in x], dim=0)
+    torch.testing.assert_close(result, expected)
+    torch.testing.assert_close(bn.running_mean, reference.running_mean)
+    assert bn.num_batches_tracked == n_samples
+    # pooled statistics would give a different answer, so the loop is not interchangeable
+    pooled = _randomised_batch_norm(n_features).train()
+    pooled.load_state_dict(reference.state_dict())
+    assert not torch.allclose(result, pooled(x.reshape(-1, n_features)).reshape(x.shape))
+
+
+def test_apply_batch_norm_3d_eval_without_running_stats_keeps_the_loop():
+    n_samples, n_obs, n_features = 3, 8, 4
+    fc = FCLayers(n_in=3, n_out=n_features, use_batch_norm=True, dropout_rate=0.0)
+    bn = nn.BatchNorm1d(n_features, track_running_stats=False).eval()
+    x = torch.randn(n_samples, n_obs, n_features) * torch.tensor([1.0, 5.0, 25.0]).view(3, 1, 1)
+    expected = torch.cat([bn(s).unsqueeze(0) for s in x], dim=0)
+    torch.testing.assert_close(fc._apply_batch_norm(bn, x), expected)
+
+
+def test_forward_3d_eval_matches_per_sample_forward():
+    fc = FCLayers(n_in=10, n_out=6, n_cat_list=[3], n_layers=2, n_hidden=7, dropout_rate=0.0)
+    for layers in fc.fc_layers:
+        for layer in layers:
+            if isinstance(layer, nn.BatchNorm1d):
+                layer.load_state_dict(_randomised_batch_norm(layer.num_features).state_dict())
+    fc.eval()
+    x = torch.randn(4, 9, 10)
+    cat = torch.randint(0, 3, (9, 1))
+    with torch.no_grad():
+        out = fc(x, cat)
+        expected = torch.stack([fc(x_i, cat) for x_i in x])
+    torch.testing.assert_close(out, expected, rtol=0, atol=1e-6)
