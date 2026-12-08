@@ -72,10 +72,9 @@ class DestVI(UnsupervisedTrainingMixin, BaseModelClass):
 
     Notes
     -----
-    See further usage examples in the following tutorials:
+    See further usage examples in the following tutorial:
 
     1. `DestVI: Multi-Resolution Deconvolution of Spatial Transcriptomics <https://scviva-tools.readthedocs.io/en/latest/tutorials/DestVI_tutorial.html>`__
-    2. :doc:`/tutorials/notebooks/r/DestVI_in_R`
     """
 
     _module_cls = MRDeconv
