@@ -594,6 +594,86 @@ class MRVAE(BaseModuleClass):
             "library": library,
         }
 
+    @auto_move_data
+    def inference_counterfactual(
+        self,
+        x: torch.Tensor,
+        sample_index: torch.Tensor,
+        cf_sample_ids: torch.Tensor,
+        mc_samples: int | None = None,
+        use_mean: bool = False,
+        chunk_size: int | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Latent representations of each cell under several counterfactual samples.
+
+        Equivalent to calling :meth:`inference` once per entry of ``cf_sample_ids`` (with
+        ``cf_sample`` set to that sample for every cell) and stacking the results along a new
+        sample axis, but the encoder from ``x`` to ``u`` is evaluated only once and the
+        counterfactual samples are folded into the batch axis of the ``u`` to ``z`` encoder.
+        Noise is drawn independently for every counterfactual sample.
+
+        Parameters
+        ----------
+        x
+            Counts of shape ``(n_cells, n_genes)``.
+        sample_index
+            Observed sample of each cell, shape ``(n_cells, 1)``.
+        cf_sample_ids
+            1-d tensor with the ``n_cf`` counterfactual sample indices.
+        mc_samples
+            Number of Monte Carlo samples. Ignored when ``use_mean`` is ``True``.
+        use_mean
+            Whether to use the mean of the variational distributions.
+        chunk_size
+            Number of counterfactual samples processed at once. ``None`` processes all of them
+            in a single pass; smaller values trade speed for memory.
+
+        Returns
+        -------
+        Dictionary with ``"z"``, ``"eps"`` and ``"z_base"``, each of shape
+        ``(n_cells, n_cf, n_latent)``, with a leading ``mc_samples`` axis if sampling with
+        ``mc_samples`` set.
+        """
+        if not isinstance(x, torch.Tensor):
+            x = torch.as_tensor(x)
+        if not isinstance(sample_index, torch.Tensor):
+            sample_index = torch.as_tensor(sample_index)
+        cf_sample_ids = torch.as_tensor(cf_sample_ids, device=x.device).flatten().to(torch.int64)
+        n_cells = x.shape[0]
+        n_cf = cf_sample_ids.shape[0]
+        if chunk_size is None or chunk_size <= 0:
+            chunk_size = max(n_cf, 1)
+
+        qu = self.qu(x, sample_index, training=self.training)
+        sample_shape = () if (use_mean or mc_samples is None) else (mc_samples,)
+
+        outputs = {"z": [], "eps": [], "z_base": []}
+        for cf_chunk in torch.split(cf_sample_ids, chunk_size):
+            n_chunk = cf_chunk.shape[0]
+            # Rows are ordered sample-major: row = i_sample * n_cells + i_cell.
+            u = qu.mean.repeat(n_chunk, 1)
+            if not use_mean:
+                noise = torch.randn(sample_shape + u.shape, device=u.device, dtype=u.dtype)
+                u = u + noise * qu.scale.repeat(n_chunk, 1)
+            cf_index = cf_chunk.repeat_interleave(n_cells).unsqueeze(-1)
+
+            z_base, eps = self.qz(u, cf_index)
+            if eps.shape[-1] == 2 * self.n_latent:
+                loc_, scale_ = eps[..., : self.n_latent], eps[..., self.n_latent :]
+                eps = loc_
+                if not use_mean:
+                    eps = loc_ + torch.randn_like(loc_) * (nn.functional.softplus(scale_) + 1e-3)
+            z_base = z_base.expand(eps.shape)
+            chunk_out = {"z": z_base + eps, "eps": eps, "z_base": z_base}
+            for key, value in chunk_out.items():
+                # (..., n_chunk * n_cells, n_latent) -> (..., n_cells, n_chunk, n_latent)
+                value = value.reshape(*sample_shape, n_chunk, n_cells, value.shape[-1])
+                outputs[key].append(value.transpose(-3, -2))
+        return {
+            key: values[0] if len(values) == 1 else torch.cat(values, dim=-2)
+            for key, values in outputs.items()
+        }
+
     def _get_generative_input(
         self,
         tensors: dict[str, torch.Tensor],
