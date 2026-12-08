@@ -5,7 +5,7 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 
 ## Version 1.5
 
-### 1.5.3 (unreleased)
+### 1.5.3 (2026-12-08)
 
 #### Added
 
