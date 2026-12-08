@@ -3,9 +3,9 @@
 Starting from version 0.20.1, this format is based on [Keep a Changelog], and this project adheres
 to [Semantic Versioning]. The full commit history is available in the [commit logs](https://github.com/scverse/scvi-tools/commits/).
 
-## Version 1.5
+## Version 1.6
 
-### 1.5.3 (2026-12-08)
+### 1.6.0 (unreleased)
 
 #### Added
 
@@ -13,12 +13,11 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   through `datasplitter_kwargs` in `train`): shuffles contiguous chunks instead of single
   observations, which speeds up training on {class}`~anndata.AnnData` objects backed on disk.
   Experimental and off by default {pr}`4138`.
+
 - Add `batch_size` to {class}`scvi.criticism.PosteriorPredictiveCheck`; it defaults to
   `scvi.settings.batch_size` instead of a fixed 32 {pr}`4138`.
+
 - Add `transform_batch` to {meth}`scvi.external.METHYLVI.get_normalized_methylation` {pr}`4138`.
-- Add `method="quantile_minmax"` to `scvi.external.cytovi.scale`, an outlier-robust
-  alternative to min–max scaling that maps each feature's `1 - quantile` and `quantile` quantiles
-  to 0 and 1, with optional clipping to `[0, 1]` via `clip_quantile`, {pr}`4115`.
 
 #### Changed
 
@@ -49,6 +48,18 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 - Faster, lower-memory {class}`scvi.external.MRVI` (distances, differential expression and
   abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
   {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
+
+## Version 1.5
+
+### 1.5.3 (2026-12-08)
+
+#### Added
+
+- Add `method="quantile_minmax"` to `scvi.external.cytovi.scale`, an outlier-robust
+  alternative to min–max scaling that maps each feature's `1 - quantile` and `quantile` quantiles
+  to 0 and 1, with optional clipping to `[0, 1]` via `clip_quantile`, {pr}`4115`.
+
+#### Changed
 
 - The documentation is built with `scverse-doc` on Sphinx 9 and uses its sidebar layout:
   Getting started, Guides (tutorials, user guide, developer documentation, FAQ),
