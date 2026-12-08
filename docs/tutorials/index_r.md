@@ -8,7 +8,6 @@ notebooks/r/api_overview_in_R
 notebooks/r/scvi_in_R
 notebooks/r/totalvi_in_R
 notebooks/r/peakvi_in_R
-notebooks/r/DestVI_in_R
 ```
 
 ```{customcard}
@@ -44,11 +43,4 @@ Use scvi-tools functionality in R to analyze CITE-seq data
 :tags: Analysis, Integration, Differential-comparison, Modality-imputation, Dimensionality-reduction, Semi-supervised, Cell-type-annotation
 
 Use scvi-tools functionality in R to analyze scATAC-seq data
-```
-
-```{customcard}
-:path: notebooks/r/DestVI_in_R
-:tags: Deconvolution, Modality-imputation, Differential-comparison
-
-Use scvi-tools functionality in R to analyze spatial transcriptomics datasets
 ```
