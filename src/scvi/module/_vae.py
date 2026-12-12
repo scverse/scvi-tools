@@ -699,11 +699,14 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
             )
             n_mc_samples_per_pass = n_mc_samples
         n_passes = int(np.ceil(n_mc_samples / n_mc_samples_per_pass))
-        for _ in range(n_passes):
+        for i in range(n_passes):
+            # the last pass draws only the remaining samples, so that exactly ``n_mc_samples``
+            # samples enter the estimator below
+            n_samples_pass = min(n_mc_samples_per_pass, n_mc_samples - i * n_mc_samples_per_pass)
             # Distribution parameters and sampled variables
             inference_outputs, _, losses = self.forward(
                 tensors,
-                inference_kwargs={"n_samples": n_mc_samples_per_pass},
+                inference_kwargs={"n_samples": n_samples_pass},
                 get_inference_input_kwargs={"full_forward_pass": True},
             )
             qz = inference_outputs[MODULE_KEYS.QZ_KEY]
@@ -736,7 +739,7 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
                 q_l_x = ql.log_prob(library).sum(dim=-1)
 
                 log_prob_sum += p_l - q_l_x
-            if n_mc_samples_per_pass == 1:
+            if n_samples_pass == 1:
                 log_prob_sum = log_prob_sum.unsqueeze(0)
 
             to_sum.append(log_prob_sum)
