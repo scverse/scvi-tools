@@ -394,3 +394,14 @@ def test_clip_lfc_factory_pseudocount_warns():
     with pytest.warns(FutureWarning, match="`pseudocount` has no effect"):
         fn = clip_lfc_factory(0.1, 5.0, pseudocount=1)
     np.testing.assert_allclose(fn(x, y), expected)
+
+
+def test_cytovi_marginal_ll(adata):
+    cytovi.CYTOVI.setup_anndata(adata, layer=RAW_LAYER_KEY, batch_key=BATCH_KEY)
+    model = cytovi.CYTOVI(adata)
+    model.train(max_epochs=1)
+    idx = np.arange(10)
+    per_cell = model.get_marginal_ll(indices=idx, n_mc_samples=3, return_mean=False)
+    assert per_cell.shape == (10,)
+    mean = model.get_marginal_ll(indices=idx, n_mc_samples=3, return_mean=True)
+    assert np.isfinite(mean)

@@ -69,3 +69,34 @@ def test_get_marginal_ll_mean_is_weighted_by_batch_size():
     # equal-sized minibatches: identical to the plain mean of minibatch means
     mean_eq = model.get_marginal_ll(n_mc_samples=1, batch_size=100, return_mean=True)
     np.testing.assert_allclose(mean_eq, per_cell.numpy().mean(), rtol=1e-6)
+
+
+@pytest.mark.parametrize("n_mc_samples_per_pass", [1, 3, 4, 5, 10])
+def test_marginal_ll_draws_exactly_n_mc_samples(n_mc_samples_per_pass, monkeypatch):
+    """The estimator normalizes by ``n_mc_samples``, so exactly that many samples are drawn."""
+    adata = synthetic_iid(batch_size=20, n_genes=20, n_batches=1)
+    SCVI.setup_anndata(adata)
+    model = SCVI(adata, n_latent=3)
+    model.train(1, accelerator="cpu")
+
+    drawn = []
+    forward = model.module.forward
+
+    def spy(*args, **kwargs):
+        drawn.append(kwargs.get("inference_kwargs", {}).get("n_samples", 1))
+        return forward(*args, **kwargs)
+
+    monkeypatch.setattr(model.module, "forward", spy)
+    ll = model.get_marginal_ll(
+        indices=np.arange(8), n_mc_samples=10, n_mc_samples_per_pass=n_mc_samples_per_pass
+    )
+    assert sum(drawn) == 10
+    assert np.isfinite(ll)
+
+
+def test_totalvi_marginal_ll_per_cell(totalvi_model):
+    model = totalvi_model
+    idx = np.arange(10)
+    per_cell = model.get_marginal_ll(indices=idx, n_mc_samples=3, return_mean=False)
+    assert per_cell.shape == (10,)
+    assert torch.isfinite(per_cell).all()
