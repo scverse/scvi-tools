@@ -225,7 +225,7 @@ scvi-tools is composed of models that can perform one or many analysis tasks. In
      - Topic modeling
      - :cite:p:`Blei03`
    * - :doc:`Scvi-Hub </tutorials/notebooks/hub/scvi_hub_intro_and_download>`
-     - Scvi-hub: an actionable repository for model-driven single-cell analysis usign Hugging Face Hub
+     - Scvi-hub: an actionable repository for model-driven single-cell analysis using Hugging Face Hub
      - :cite:p:`Ergen25-2`
 
 ```
