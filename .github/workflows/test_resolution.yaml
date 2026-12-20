@@ -16,6 +16,8 @@ permissions:
   contents: read
 
 env:
+  # CI-only pin, see ci/constraints.txt
+  UV_CONSTRAINT: ci/constraints.txt
   HATCH_ENV: test-resolution
 
 jobs:
