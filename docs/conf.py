@@ -155,8 +155,8 @@ exclude_patterns = [
     *DEFAULTS.exclude_patterns,
     "tutorials/notebooks/.github/**",
     "tutorials/notebooks/README.md",
-    # Spatial models were removed from scvi-tools in v1.6; these tutorials no longer have
-    # a home in the docs nav (docs/tutorials/index_spatial.md was removed).
+    # Spatial models were removed from scvi-tools in v1.6. Their tutorials now live in scviva-tools,
+    # and docs/tutorials/index_spatial.md links there instead of to these local copies.
     "tutorials/notebooks/spatial/**",
 ]
 
