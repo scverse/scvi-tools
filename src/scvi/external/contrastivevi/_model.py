@@ -378,6 +378,45 @@ class ContrastiveVI(BaseModelClass):
             `(samples, cells, genes)`. Otherwise, shape is `(cells, genes)`. In this
             case, return type is `pandas.DataFrame` unless `return_numpy` is `True`.
         """
+        return self._get_normalized_expression(
+            adata=adata,
+            indices=indices,
+            transform_batch=transform_batch,
+            gene_list=gene_list,
+            library_size=library_size,
+            n_samples=n_samples,
+            n_samples_overall=n_samples_overall,
+            batch_size=batch_size,
+            return_mean=return_mean,
+            return_numpy=return_numpy,
+            silent=silent,
+        )
+
+    @torch.inference_mode()
+    def _get_normalized_expression(
+        self,
+        adata: AnnData | None = None,
+        indices: Sequence[int] | None = None,
+        transform_batch: Sequence[Number | str] | None = None,
+        gene_list: Sequence[str] | None = None,
+        library_size: float | str = 1.0,
+        n_samples: int = 1,
+        n_samples_overall: int | None = None,
+        batch_size: int | None = None,
+        return_mean: bool = True,
+        return_numpy: bool | None = None,
+        silent: bool = True,
+        expression_types: Sequence[str] = (
+            "background",
+            "salient",
+        ),
+    ) -> dict[str, np.ndarray | pd.DataFrame]:
+        """Implementation of :meth:`get_normalized_expression`.
+
+        Only the outputs listed in ``expression_types`` are decoded and returned. The decoder
+        is deterministic, so skipping an output does not change the random stream.
+        """
+        expression_types = tuple(expression_types)
         adata = self._validate_anndata(adata)
         if indices is None:
             indices = np.arange(adata.n_obs)
@@ -416,13 +455,11 @@ class ContrastiveVI(BaseModelClass):
             generative_output_key = "px_scale"
             scaling = library_size
 
-        background_exprs = []
-        salient_exprs = []
+        exprs = {key: [] for key in expression_types}
         for tensors in data_loader:
             x = tensors[REGISTRY_KEYS.X_KEY]
             batch_index = tensors[REGISTRY_KEYS.BATCH_KEY]
-            background_per_batch_exprs = []
-            salient_per_batch_exprs = []
+            per_batch_exprs = {key: [] for key in expression_types}
             for batch in track(transform_batch, disable=silent):
                 if batch is not None:
                     batch_index = torch.ones_like(batch_index) * batch
@@ -432,51 +469,41 @@ class ContrastiveVI(BaseModelClass):
                 z = inference_outputs["z"]
                 s = inference_outputs["s"]
                 library = inference_outputs["library"]
-                background_generative_outputs = self.module._generic_generative(
-                    z=z, s=torch.zeros_like(s), library=library, batch_index=batch_index
-                )
-                salient_generative_outputs = self.module._generic_generative(
-                    z=z, s=s, library=library, batch_index=batch_index
-                )
-                background_outputs = self._preprocess_normalized_expression(
-                    background_generative_outputs,
-                    generative_output_key,
-                    gene_mask,
-                    scaling,
-                )
-                background_per_batch_exprs.append(background_outputs)
-                salient_outputs = self._preprocess_normalized_expression(
-                    salient_generative_outputs,
-                    generative_output_key,
-                    gene_mask,
-                    scaling,
-                )
-                salient_per_batch_exprs.append(salient_outputs)
+                for key in expression_types:
+                    generative_outputs = self.module._generic_generative(
+                        z=z,
+                        s=torch.zeros_like(s) if key == "background" else s,
+                        library=library,
+                        batch_index=batch_index,
+                    )
+                    per_batch_exprs[key].append(
+                        self._preprocess_normalized_expression(
+                            generative_outputs,
+                            generative_output_key,
+                            gene_mask,
+                            scaling,
+                        )
+                    )
 
-            background_per_batch_exprs = np.stack(
-                background_per_batch_exprs
-            )  # Shape is (len(transform_batch) x batch_size x n_var).
-            salient_per_batch_exprs = np.stack(salient_per_batch_exprs)
-            background_exprs += [background_per_batch_exprs.mean(0)]
-            salient_exprs += [salient_per_batch_exprs.mean(0)]
+            for key in expression_types:
+                # Shape is (len(transform_batch) x batch_size x n_var).
+                exprs[key] += [np.stack(per_batch_exprs[key]).mean(0)]
 
-        if n_samples > 1:
-            # The -2 axis correspond to cells.
-            background_exprs = np.concatenate(background_exprs, axis=-2)
-            salient_exprs = np.concatenate(salient_exprs, axis=-2)
-        else:
-            background_exprs = np.concatenate(background_exprs, axis=0)
-            salient_exprs = np.concatenate(salient_exprs, axis=0)
-        if n_samples > 1 and return_mean:
-            background_exprs = background_exprs.mean(0)
-            salient_exprs = salient_exprs.mean(0)
+        for key in expression_types:
+            if n_samples > 1:
+                # The -2 axis correspond to cells.
+                exprs[key] = np.concatenate(exprs[key], axis=-2)
+            else:
+                exprs[key] = np.concatenate(exprs[key], axis=0)
+            if n_samples > 1 and return_mean:
+                exprs[key] = exprs[key].mean(0)
 
         if return_numpy is None or return_numpy is False:
             genes = adata.var_names[gene_mask]
             samples = adata.obs_names[indices]
-            background_exprs = pd.DataFrame(background_exprs, columns=genes, index=samples)
-            salient_exprs = pd.DataFrame(salient_exprs, columns=genes, index=samples)
-        return {"background": background_exprs, "salient": salient_exprs}
+            for key in expression_types:
+                exprs[key] = pd.DataFrame(exprs[key], columns=genes, index=samples)
+        return exprs
 
     @torch.inference_mode()
     def get_salient_normalized_expression(
@@ -534,7 +561,7 @@ class ContrastiveVI(BaseModelClass):
             `(samples, cells, genes)`. Otherwise, shape is `(cells, genes)`. In this
             case, return type is `pandas.DataFrame` unless `return_numpy` is `True`.
         """
-        exprs = self.get_normalized_expression(
+        exprs = self._get_normalized_expression(
             adata=adata,
             indices=indices,
             transform_batch=transform_batch,
@@ -545,6 +572,7 @@ class ContrastiveVI(BaseModelClass):
             batch_size=batch_size,
             return_mean=return_mean,
             return_numpy=return_numpy,
+            expression_types=("salient",),
         )
         return exprs["salient"]
 
@@ -631,7 +659,24 @@ class ContrastiveVI(BaseModelClass):
                 "argument."
             )
         else:
-            exprs = self.get_normalized_expression(
+            if not is_expression_type_none:
+                requested = expression_type
+            else:
+                selection_indices = indices
+                if selection_indices is None:
+                    selection_indices = np.arange(self._validate_anndata(adata).n_obs)
+                if set(selection_indices).issubset(set(indices_to_return_salient)):
+                    requested = "salient"
+                else:
+                    requested = "background"
+            # Decode only the requested output (an unknown ``expression_type`` still raises a
+            # ``KeyError`` below, as before).
+            expression_types = (
+                (requested,)
+                if requested in ("background", "salient")
+                else ("background", "salient")
+            )
+            exprs = self._get_normalized_expression(
                 adata=adata,
                 indices=indices,
                 transform_batch=transform_batch,
@@ -642,16 +687,9 @@ class ContrastiveVI(BaseModelClass):
                 batch_size=batch_size,
                 return_mean=return_mean,
                 return_numpy=return_numpy,
+                expression_types=expression_types,
             )
-            if not is_expression_type_none:
-                return exprs[expression_type]
-            else:
-                if indices is None:
-                    indices = np.arange(adata.n_obs)
-                if set(indices).issubset(set(indices_to_return_salient)):
-                    return exprs["salient"]
-                else:
-                    return exprs["background"]
+            return exprs[requested]
 
     def differential_expression(
         self,

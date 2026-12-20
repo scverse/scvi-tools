@@ -112,8 +112,10 @@ class ArchesMixin:
             validate_single_device=True,
         )
 
+        # The reference weights are only read here (resized entries are replaced by new tensors
+        # and ``load_state_dict`` copies the values), so there is no need to deep copy them.
         attr_dict, var_names, load_state_dict, pyro_param_store = _get_loaded_data(
-            reference_model, device=device, adata=adata
+            reference_model, device=device, adata=adata, copy_state_dict=False
         )
 
         if not transfer_batch:
@@ -143,16 +145,16 @@ class ArchesMixin:
                         adata[modality]._inplace_subset_var(var_names[modality])
                     _validate_var_names(adata[modality], var_names[modality])
 
-            else:
                 if inplace_subset_query_vars:
                     logger.debug("Subsetting query vars to reference vars.")
                     adata._inplace_subset_var(var_names)
                 _validate_var_names(adata, var_names)
-
-            if inplace_subset_query_vars:
-                logger.debug("Subsetting query vars to reference vars.")
-                adata._inplace_subset_var(var_names)
-            _validate_var_names(adata, var_names)
+            else:
+                # subsetting copies the whole AnnData, do it (and the validation) only once
+                if inplace_subset_query_vars:
+                    logger.debug("Subsetting query vars to reference vars.")
+                    adata._inplace_subset_var(var_names)
+                _validate_var_names(adata, var_names)
 
             registry = attr_dict.pop("registry_")
             if _MODEL_NAME_KEY in registry and registry[_MODEL_NAME_KEY] != cls.__name__:
@@ -469,7 +471,7 @@ def _set_params_online_update(
             par.requires_grad = False
 
 
-def _get_loaded_data(reference_model, device=None, adata=None):
+def _get_loaded_data(reference_model, device=None, adata=None, copy_state_dict: bool = True):
     if isinstance(reference_model, str):
         attr_dict, var_names, load_state_dict, _ = _load_saved_files(
             reference_model, load_adata=False, map_location=device
@@ -479,7 +481,9 @@ def _get_loaded_data(reference_model, device=None, adata=None):
         attr_dict = reference_model._get_user_attributes()
         attr_dict = {a[0]: a[1] for a in attr_dict if a[0][-1] == "_"}
         var_names = reference_model.get_var_names()
-        load_state_dict = deepcopy(reference_model.module.state_dict())
+        load_state_dict = reference_model.module.state_dict()
+        # ``state_dict`` shares memory with the parameters of the reference model
+        load_state_dict = deepcopy(load_state_dict) if copy_state_dict else dict(load_state_dict)
         pyro_param_store = pyro.get_param_store().get_state()
 
     return attr_dict, var_names, load_state_dict, pyro_param_store
@@ -511,7 +515,8 @@ def _pad_and_sort_query_anndata(
     genes_to_add = reference_var_names.difference(adata.var_names)
     needs_padding = len(genes_to_add) > 0
     if needs_padding:
-        padding_mtx = csr_matrix(np.zeros((adata.n_obs, len(genes_to_add))))
+        # empty sparse matrix, without allocating a dense (n_obs, n_missing) array of zeros
+        padding_mtx = csr_matrix((adata.n_obs, len(genes_to_add)), dtype=np.float64)
         adata_padding = AnnData(
             X=padding_mtx.copy(),
             layers={layer: padding_mtx.copy() for layer in adata.layers if layer is not None},

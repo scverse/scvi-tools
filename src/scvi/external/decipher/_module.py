@@ -6,7 +6,6 @@ import pyro.distributions as dist
 import pyro.poutine as poutine
 import torch
 import torch.nn as nn
-import torch.utils.data
 from torch.distributions import constraints
 from torch.nn.functional import softmax, softplus
 

@@ -16,8 +16,6 @@ from scvi.external.methylvi._utils import _context_cov_key, _context_mc_key
 from scvi.module.base import BaseModuleClass, LossOutput, auto_move_data
 from scvi.nn import Encoder
 
-TensorDict = dict[str, torch.Tensor]
-
 
 class METHYLVAE(BaseModuleClass, BSSeqModuleMixin):
     """PyTorch module for methylVI.

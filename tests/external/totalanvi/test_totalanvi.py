@@ -322,10 +322,8 @@ def test_totalanvi_scarches_from_totalvi(save_path):
 
     # adata2 has more genes and a perfect subset of adata1
     adata2 = synthetic_iid(n_genes=110)
-    # adata2.obs["batch"] = adata2.obs.batch.cat.rename_categories(["batch_2", "batch_3"])
     adata2.obs["protein_panel"] = "panel_0"
     del adata2.obs["labels"]
-    # adata2.raw = adata2
 
     TOTALANVI.prepare_query_anndata(adata2, dir_path)
     TOTALANVI_query = TOTALANVI.load_query_data(adata2, dir_path)

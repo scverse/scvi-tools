@@ -1,5 +1,3 @@
-from scvi.utils import error_on_missing_dependencies
-
 from ._base_module import (
     BaseMinifiedModeModuleClass,
     BaseModuleClass,

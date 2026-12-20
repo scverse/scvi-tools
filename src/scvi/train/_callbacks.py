@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import os
 import warnings
-from collections.abc import Callable
 from datetime import datetime
 from shutil import rmtree
 from typing import TYPE_CHECKING
@@ -15,14 +14,11 @@ from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.utilities.rank_zero import rank_prefixed_message
 
 from scvi import settings
-from scvi.model.base import BaseModelClass
 from scvi.model.base._save_load import _load_saved_files
 
 if TYPE_CHECKING:
     import lightning.pytorch as pl
 
-
-MetricCallable = Callable[[BaseModelClass], float]
 
 log = logging.getLogger(__name__)
 

@@ -174,3 +174,15 @@ def test_load_sparse_tensor_backed(save_path: str, n_genes: int):
     assert isinstance(data[REGISTRY_KEYS.BATCH_KEY], np.ndarray)
     assert data[REGISTRY_KEYS.BATCH_KEY].dtype == np.int64
     assert data[REGISTRY_KEYS.BATCH_KEY].shape == (1, 1)
+
+
+def test_unsupported_data_type_raises():
+    """An unsupported registered type must raise, not reuse the previous key's slice."""
+    adata = scvi.data.synthetic_iid()
+    manager = generic_setup_adata_manager(adata, batch_key="batch")
+    dataset = manager.create_torch_dataset(
+        data_and_attributes=[REGISTRY_KEYS.X_KEY, REGISTRY_KEYS.BATCH_KEY]
+    )
+    dataset.data[REGISTRY_KEYS.BATCH_KEY] = [0] * adata.n_obs  # a list is not supported
+    with pytest.raises(TypeError, match="not a supported type"):
+        dataset[[0, 1, 2]]

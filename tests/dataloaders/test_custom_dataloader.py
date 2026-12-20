@@ -48,11 +48,7 @@ def test_lamindb_dataloader_scvi_small(save_path: str, setup_lamindb_instance):
 
     print(datamodule.n_obs, datamodule.n_vars, datamodule.n_batch)
 
-    # pprint(datamodule.registry)
-
     model = scvi.model.SCVI(registry=datamodule.registry)
-    # pprint(model.summary_stats)
-    # pprint(model.module)
 
     model.train(
         max_epochs=1,
@@ -433,11 +429,7 @@ def test_lamindb_dataloader_mrvi_small(save_path: str, setup_lamindb_instance):
 
     print(datamodule.n_obs, datamodule.n_vars, datamodule.n_batch)
 
-    # pprint(datamodule.registry)
-
     model = MRVI(registry=datamodule.registry)
-    # pprint(model.summary_stats)
-    # pprint(model.module)
 
     model.train(
         max_epochs=1,
@@ -534,11 +526,7 @@ def test_lamindb_dataloader_scvi_small_with_covariates(save_path: str, setup_lam
 
     print(datamodule.n_obs, datamodule.n_vars, datamodule.n_batch)
 
-    # pprint(datamodule.registry)
-
     model = scvi.model.SCVI(registry=datamodule.registry)
-    # pprint(model.summary_stats)
-    # pprint(model.module)
 
     model.train(
         max_epochs=1,
@@ -649,8 +637,6 @@ def test_census_custom_dataloader_scvi(save_path: str):
 
     n_layers = 1
     n_latent = 5
-
-    # pprint(datamodule.registry)
 
     # creating the dataloader for trainset
     datamodule.setup()
@@ -851,8 +837,6 @@ def test_census_custom_dataloader_scanvi(save_path: str):
 
     n_layers = 1
     n_latent = 5
-
-    # pprint(datamodule.registry)
 
     # creating the dataloader for trainset
     datamodule.setup()
@@ -1112,8 +1096,6 @@ def test_census_custom_dataloader_scvi_with_covariates(save_path: str):
 
     n_layers = 1
     n_latent = 5
-
-    # pprint(datamodule.registry)
 
     # creating the dataloader for trainset
     datamodule.setup()

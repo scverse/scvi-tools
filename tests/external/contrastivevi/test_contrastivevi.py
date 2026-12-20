@@ -163,3 +163,12 @@ class TestContrastiveVI:
         n_vars = mock_contrastive_vi_model.adata.n_vars
         assert isinstance(de_df, pd.DataFrame)
         assert de_df.shape[0] == n_vars
+
+
+def test_specific_normalized_expression_adata_none(mock_contrastive_vi_model, mock_target_indices):
+    """``adata=None`` with ``indices_to_return_salient`` uses the model's AnnData."""
+    model = mock_contrastive_vi_model
+    out = model.get_specific_normalized_expression(
+        adata=None, indices_to_return_salient=mock_target_indices, return_numpy=True
+    )
+    assert out.shape == model.adata.shape

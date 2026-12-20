@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 import anndata
 import mudata
 import rich
-from huggingface_hub import ModelCard, snapshot_download
 from rich.markdown import Markdown
 
 from scvi import settings
@@ -26,10 +25,40 @@ from ._constants import _SCVI_HUB
 
 if TYPE_CHECKING:
     from anndata import AnnData
+    from huggingface_hub import ModelCard
 
     from scvi.model.base import BaseModelClass
 
 logger = logging.getLogger(__name__)
+
+
+def _get_model_cls(model_parent_module: str, model_cls_name: str) -> type:
+    """Return the model class ``model_cls_name``, looked up in ``model_parent_module``.
+
+    Hub models uploaded before the parent module was inferred from the model class record the
+    default ``scvi.model`` also for models that live in ``scvi.external`` (e.g.,
+    ``RNAStereoscope``). Only for this legacy default, a class missing from ``scvi.model`` is
+    searched in the other scvi-tools model modules. Any other recorded parent module is used as
+    is, so that a custom model class is never silently replaced by a same-named built-in one.
+    """
+    if model_parent_module != _SCVI_HUB.DEFAULT_PARENT_MODULE:
+        return getattr(importlib.import_module(model_parent_module), model_cls_name)
+
+    candidates = [model_parent_module]
+    candidates += [m for m in _SCVI_HUB.FALLBACK_PARENT_MODULES if m != model_parent_module]
+    for module_name in candidates:
+        python_module = importlib.import_module(module_name)
+        if hasattr(python_module, model_cls_name):
+            if module_name != model_parent_module:
+                logger.info(
+                    f"{model_cls_name} not found in {model_parent_module}, loading it from "
+                    f"{module_name}."
+                )
+            return getattr(python_module, model_cls_name)
+    raise ValueError(
+        f"Model class {model_cls_name} not found in {model_parent_module} "
+        f"(also searched: {', '.join(candidates[1:])})."
+    )
 
 
 class HubModel:
@@ -59,6 +88,7 @@ class HubModel:
     2. :doc:`/tutorials/notebooks/hub/scvi_hub_upload_and_large_files`
     """
 
+    @dependencies("huggingface_hub")
     def __init__(
         self,
         local_dir: str,
@@ -66,6 +96,8 @@ class HubModel:
         metadata: HubMetadata | str | None = None,
         model_card: HubModelCardHelper | ModelCard | str | None = None,
     ):
+        from huggingface_hub import ModelCard
+
         self._local_dir = local_dir
         self._repo_name = repo_name
 
@@ -235,6 +267,7 @@ class HubModel:
             )
 
     @classmethod
+    @dependencies("huggingface_hub")
     def pull_from_huggingface_hub(
         cls,
         repo_name: str,
@@ -264,6 +297,8 @@ class HubModel:
         kwargs
             Additional keyword arguments to pass to :func:`~huggingface_hub.snapshot_download`.
         """
+        from huggingface_hub import ModelCard, snapshot_download
+
         if revision is None:
             warnings.warn(
                 "No revision was passed, so the default (latest) revision will be used.",
@@ -340,6 +375,7 @@ class HubModel:
 
     @classmethod
     @dependencies("boto3")
+    @dependencies("huggingface_hub")
     def pull_from_s3(
         cls,
         s3_bucket: str,
@@ -377,6 +413,7 @@ class HubModel:
         """
         from boto3 import client
         from botocore import UNSIGNED, config
+        from huggingface_hub import ModelCard
 
         if unsigned:
             kwargs["config"] = config.Config(signature_version=UNSIGNED)
@@ -500,8 +537,7 @@ class HubModel:
         logger.info("Loading model...")
         # get the class name for this model (e.g., TOTALVI)
         model_cls_name = self.metadata.model_cls_name
-        python_module = importlib.import_module(self.metadata.model_parent_module)
-        model_cls = getattr(python_module, model_cls_name)
+        model_cls = _get_model_cls(self.metadata.model_parent_module, model_cls_name)
         if (
             adata is not None
             or os.path.isfile(self._adata_path)
@@ -552,8 +588,8 @@ class HubModel:
         Reads if it exists. Otherwise, this is a no-op.
         """
         if os.path.isfile(self._mudata_path):
-            logger.info("Reading adata...")
-            self._adata = anndata.read_h5ad(self._mudata_path)
+            logger.info("Reading mudata...")
+            self._adata = mudata.read_h5mu(self._mudata_path)
         else:
             logger.info("No data found on disk. Skipping...")
 

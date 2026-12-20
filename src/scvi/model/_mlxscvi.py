@@ -200,7 +200,6 @@ class mlxSCVI(MlxTrainingMixin, BaseModelClass):
             Target device.
         """
         logger.info("MLX automatically handles device placement, ignoring to_device call")
-        pass
 
     @property
     def device(self):

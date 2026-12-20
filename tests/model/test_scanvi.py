@@ -617,9 +617,7 @@ def test_scanvi_scarches_from_scvi(save_path):
 
     # adata2 has more genes and a perfect subset of adata1
     adata2 = synthetic_iid(n_genes=110)
-    # adata2.obs["batch"] = adata2.obs.batch.cat.rename_categories(["batch_2", "batch_3"])
     del adata2.obs["labels"]
-    # adata2.raw = adata2
 
     SCANVI.prepare_query_anndata(adata2, dir_path)
     SCANVI_query = SCANVI.load_query_data(adata2, dir_path)

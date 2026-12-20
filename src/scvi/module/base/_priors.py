@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import warnings
 from abc import abstractmethod
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,7 @@ from torch.distributions import (
     kl_divergence,
 )
 
+from scvi import settings
 from scvi.module._constants import MODULE_KEYS
 
 if TYPE_CHECKING:
@@ -22,7 +24,24 @@ if TYPE_CHECKING:
 
 
 class Prior(torch.nn.Module, abc.ABC):
-    """Abstract class for prior distributions."""
+    """Abstract class for prior distributions.
+
+    .. deprecated:: 1.5.3
+        :class:`~scvi.module.base.Prior` and its subclasses
+        :class:`~scvi.module.base.GaussianPrior`, :class:`~scvi.module.base.MogPrior` and
+        :class:`~scvi.module.base.VampPrior` are not used by any scvi-tools model and will be
+        removed in scvi-tools 1.6.
+    """
+
+    def __init__(self, *args, **kwargs):
+        warnings.warn(
+            f"`scvi.module.base.{type(self).__name__}` is deprecated and will be removed in "
+            "scvi-tools 1.6. It is not used by any scvi-tools model; copy it into your own code "
+            "if you rely on it.",
+            DeprecationWarning,
+            stacklevel=settings.warnings_stacklevel,
+        )
+        super().__init__(*args, **kwargs)
 
     @abstractmethod
     def kl(
@@ -45,7 +64,6 @@ class Prior(torch.nn.Module, abc.ABC):
         -------
         KL divergence.
         """
-        pass
 
 
 class GaussianPrior(Prior):
@@ -256,7 +274,7 @@ class VampPrior(Prior):
             cat_list = cat_list[:-1]
 
         if len(cat_list) > 1:
-            self.pseudoinputs_["batch_index"], self.pseudoinputs["cat_covs"] = (
+            self.pseudoinputs["batch_index"], self.pseudoinputs["cat_covs"] = (
                 cat_list[0],
                 cat_list[1:],
             )

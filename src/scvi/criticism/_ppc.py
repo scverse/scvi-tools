@@ -18,6 +18,7 @@ from sklearn.metrics import (
 from sparse import GCXS, SparseArray
 from xarray import DataArray, Dataset
 
+from scvi import settings
 from scvi.utils import dependencies
 
 from ._constants import (
@@ -46,6 +47,99 @@ def _make_dataset_dense(dataset: Dataset) -> Dataset:
     return dataset
 
 
+def _is_row_compressed_gcxs(data) -> bool:
+    """Whether ``data`` is a zero-filled GCXS array compressed along its first (cells) axis."""
+    return (
+        isinstance(data, GCXS)
+        and data.ndim in (2, 3)
+        and tuple(int(a) for a in data.compressed_axes) == (0,)
+        and data.fill_value == 0
+    )
+
+
+def _row_compressed_gcxs_sum(data: GCXS, values: np.ndarray, axis: int) -> np.ndarray:
+    """Sum ``values`` (aligned with the stored elements of ``data``) over one axis.
+
+    ``data`` has shape ``(cells, features)`` or ``(cells, features, samples)`` and is compressed
+    along the cells axis, i.e., ``data.indices`` holds the C-order linear index over the remaining
+    axes. Summing with :func:`numpy.bincount` avoids re-compressing the array, which is what
+    dominates the runtime of the generic reductions.
+
+    Parameters
+    ----------
+    data
+        Row-compressed array.
+    values
+        One value per stored element of ``data``.
+    axis
+        ``0`` to sum over cells, ``1`` to sum over features.
+
+    Returns
+    -------
+    Dense array with ``axis`` removed.
+    """
+    n_cells = data.shape[0]
+    trailing = data.shape[1:]
+    values = np.asarray(values, dtype=np.float64)
+    if axis == 0:
+        size = int(np.prod(trailing))
+        return np.bincount(data.indices, weights=values, minlength=size).reshape(trailing)
+    if axis != 1:
+        raise ValueError("`axis` must be 0 (cells) or 1 (features).")
+    rows = np.repeat(np.arange(n_cells), np.diff(data.indptr))
+    if data.ndim == 2:
+        return np.bincount(rows, weights=values, minlength=n_cells)
+    n_samples = trailing[1]
+    keys = rows * n_samples + data.indices % n_samples
+    return np.bincount(keys, weights=values, minlength=n_cells * n_samples).reshape(
+        n_cells, n_samples
+    )
+
+
+def _mean_over_dim(dataset: Dataset, dim: Dims, kind: Literal["mean", "mean_sq", "nonzero"]):
+    """Mean of the values, squared values or non-zero indicators of ``dataset`` over ``dim``.
+
+    Equivalent to ``dataset.mean(dim)``, ``(dataset**2).mean(dim)`` and
+    ``(dataset != 0).mean(dim)``, respectively, but without creating a transformed copy of the
+    stored samples and with a fast path for row-compressed sparse arrays. The result is dense.
+    """
+    out = {}
+    for name, da in dataset.data_vars.items():
+        data = da.data
+        if dim not in da.dims:
+            # nothing to reduce, as in ``Dataset.mean``
+            out[name] = da
+        elif _is_row_compressed_gcxs(data) and da.dims.index(dim) in (0, 1):
+            axis = da.dims.index(dim)
+            if kind == "mean":
+                values = data.data
+                dtype = np.result_type(data.dtype, np.float32) if data.dtype.kind == "f" else float
+            elif kind == "mean_sq":
+                values = data.data.astype(np.float64) ** 2
+                dtype = np.result_type(data.dtype, np.float32) if data.dtype.kind == "f" else float
+            else:
+                values = data.data != 0
+                dtype = float
+            reduced = _row_compressed_gcxs_sum(data, values, axis) / data.shape[axis]
+            dims = tuple(d for d in da.dims if d != dim)
+            out[name] = DataArray(
+                reduced.astype(dtype, copy=False),
+                dims=dims,
+                coords={d: da.coords[d] for d in dims if d in da.coords},
+            )
+        else:
+            if kind == "mean":
+                reduced = da.mean(dim=dim, skipna=False)
+            elif kind == "mean_sq":
+                reduced = (da**2).mean(dim=dim, skipna=False)
+            else:
+                reduced = (da != 0).mean(dim=dim, skipna=False)
+            if isinstance(reduced.data, SparseArray):
+                reduced = reduced.copy(data=reduced.data.todense())
+            out[name] = reduced
+    return Dataset(out)
+
+
 class PosteriorPredictiveCheck:
     """
     Posterior predictive checks for comparing scRNA-seq generative models.
@@ -65,6 +159,9 @@ class PosteriorPredictiveCheck:
         samples and computing metrics. If ``None``, defaults to all observations in ``adata``.
     modality
         Modality to use for posterior predictive samples. Needs to be defined if using MuData
+    batch_size
+        Minibatch size for generating posterior predictive samples. If ``None``, defaults to
+        ``scvi.settings.batch_size``.
     """
 
     def __init__(
@@ -75,6 +172,7 @@ class PosteriorPredictiveCheck:
         n_samples: int = 10,
         indices: list | None = None,
         modality: str | None = None,
+        batch_size: int | None = None,
     ):
         if indices is not None:
             adata = adata[indices]
@@ -101,7 +199,7 @@ class PosteriorPredictiveCheck:
         self.models = models_dict
         self.metrics = {}
 
-        self._store_posterior_predictive_samples(indices=indices)
+        self._store_posterior_predictive_samples(batch_size=batch_size, indices=indices)
 
         # check if raw counts are indeed int (required for std computation trick)
         if np.issubdtype(raw_counts.dtype, np.floating):
@@ -140,7 +238,7 @@ class PosteriorPredictiveCheck:
 
     def _store_posterior_predictive_samples(
         self,
-        batch_size: int = 32,
+        batch_size: int | None = None,
         indices: list[int] | None = None,
     ):
         """
@@ -151,10 +249,13 @@ class PosteriorPredictiveCheck:
         models_dict
             Dictionary of models to store posterior predictive samples for.
         batch_size
-            Batch size for generating posterior predictive samples.
+            Batch size for generating posterior predictive samples. If ``None``, defaults to
+            ``scvi.settings.batch_size``.
         indices
             Indices to generate posterior predictive samples for.
         """
+        if batch_size is None:
+            batch_size = settings.batch_size
         self.batch_size = batch_size
 
         samples_dict = {}
@@ -194,17 +295,18 @@ class PosteriorPredictiveCheck:
             Dimension to compute CV over.
         """
         identifier = METRIC_CV_CELL if dim == "features" else METRIC_CV_GENE
-        mean = self.samples_dataset.mean(dim=dim, skipna=False)
 
         if self.is_float_data:
+            mean = self.samples_dataset.mean(dim=dim, skipna=False)
             std = self.samples_dataset.std(dim=dim, skipna=False)
         else:
             # we use a trick to compute the std to speed it up: std = E[X^2] - E[X]^2
             # a square followed by a sqrt is ok here because
             # this is counts data (no negative values)
-            self.samples_dataset = self.samples_dataset**2
-            std = (self.samples_dataset.mean(dim=dim, skipna=False) - mean**2) ** 0.5
-            self.samples_dataset = self.samples_dataset**0.5
+            # The stored samples are left untouched (neither squared nor upcast).
+            mean = _mean_over_dim(self.samples_dataset, dim, "mean")
+            mean_sq = _mean_over_dim(self.samples_dataset, dim, "mean_sq")
+            std = (mean_sq - mean**2) ** 0.5
 
             # now compute the CV
         cv = std / mean
@@ -216,8 +318,9 @@ class PosteriorPredictiveCheck:
 
     def zero_fraction(self) -> None:
         """Fraction of zeros in raw counts for a specific gene"""
-        pp_samples = self.samples_dataset
-        mean = (pp_samples != 0).mean(dim="cells", skipna=False).mean(dim="samples", skipna=False)
+        mean = _mean_over_dim(self.samples_dataset, "cells", "nonzero").mean(
+            dim="samples", skipna=False
+        )
         mean = _make_dataset_dense(mean)
         self.metrics[METRIC_ZERO_FRACTION] = mean.to_dataframe()
 
@@ -263,8 +366,8 @@ class PosteriorPredictiveCheck:
                 start = interval[0]
                 end = interval[1]
                 true_width = ps[end] - ps[start]
-                greater_than = (quants[DATA_VAR_RAW] >= quants.model1.isel(quantile=start)).data
-                less_than = (quants[DATA_VAR_RAW] <= quants.model1.isel(quantile=end)).data
+                greater_than = (quants[DATA_VAR_RAW] >= quants[model].isel(quantile=start)).data
+                less_than = (quants[DATA_VAR_RAW] <= quants[model].isel(quantile=end)).data
                 # Logical and
                 ci = greater_than * less_than
                 pci_features = ci.mean()

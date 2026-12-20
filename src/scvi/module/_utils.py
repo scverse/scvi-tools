@@ -1,4 +1,27 @@
 import torch
+from torch.distributions import Distribution, kl_divergence
+from torch.distributions import Normal as _TorchNormal
+
+from scvi.distributions._normal import Normal as _ScviNormal
+
+_NORMAL_TYPES = (_TorchNormal, _ScviNormal)
+
+
+def _kl_divergence(q: Distribution, p: Distribution) -> torch.Tensor:
+    """:func:`~torch.distributions.kl_divergence` with the Normal / Normal case written out.
+
+    ``kl_divergence`` looks its implementation up by the types of the two distributions, and
+    the first lookup for a pair of types runs a dispatch routine that ``torch.compile`` cannot
+    trace, which splits a compiled module in two at the loss. For two (diagonal) Normals the
+    closed form is evaluated here directly, with the operations ``torch`` itself uses, so the
+    value is the same. Every other pair of distributions goes through ``kl_divergence``
+    unchanged.
+    """
+    if type(q) in _NORMAL_TYPES and type(p) in _NORMAL_TYPES:
+        var_ratio = (q.scale / p.scale).pow(2)
+        t1 = ((q.loc - p.loc) / p.scale).pow(2)
+        return 0.5 * (var_ratio + t1 - 1 - var_ratio.log())
+    return kl_divergence(q, p)
 
 
 def broadcast_labels(o, n_broadcast=-1):

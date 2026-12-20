@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 
 from torch.distributions import Normal as NormalTorch
 
+from ._utils import _param_repr
+
 if TYPE_CHECKING:
     import torch
 
@@ -26,6 +28,8 @@ class Normal(NormalTorch):
 
     """
 
+    __repr__ = _param_repr
+
     def __init__(
         self,
         mu: torch.Tensor,
@@ -35,18 +39,6 @@ class Normal(NormalTorch):
     ):
         super().__init__(loc=mu, scale=scale, validate_args=validate_args)
         self.normal_mu = normal_mu
-
-    def __repr__(self) -> str:
-        param_names = [k for k, _ in self.arg_constraints.items() if k in self.__dict__]
-        args_string = ", ".join(
-            [
-                f"{p}: "
-                f"{self.__dict__[p] if self.__dict__[p].numel() == 1 else self.__dict__[p].size()}"
-                for p in param_names
-                if self.__dict__[p] is not None
-            ]
-        )
-        return self.__class__.__name__ + "(" + args_string + ")"
 
     def get_normalized(self, key) -> torch.Tensor:
         if key == "mu":

@@ -67,7 +67,6 @@ class CellAssignModule(VAE):
         self.min_delta = 2
         dirichlet_concentration = torch.tensor([1e-2] * self.n_labels)
         self.register_buffer("dirichlet_concentration", dirichlet_concentration)
-        self.shrinkage = True
         if b_g_0 is None or random_b_g_0 is True:
             self.b_g_0 = torch.nn.Parameter(torch.randn(n_genes))
         else:

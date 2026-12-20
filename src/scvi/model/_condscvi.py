@@ -65,6 +65,12 @@ class CondSCVI(RNASeqMixin, VAEMixin, UnsupervisedTrainingMixin, BaseModelClass)
     >>> vae = scvi.model.CondSCVI(adata)
     >>> vae.train()
     >>> adata.obsm["X_CondSCVI"] = vae.get_latent_representation()
+
+    Notes
+    -----
+    See further usage examples in the following tutorial:
+
+    1. `DestVI: Multi-Resolution Deconvolution of Spatial Transcriptomics <https://scviva-tools.readthedocs.io/en/latest/tutorials/DestVI_tutorial.html>`__
     """
 
     _module_cls = VAEC

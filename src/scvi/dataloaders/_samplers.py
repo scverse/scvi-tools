@@ -1,6 +1,8 @@
 from math import ceil
 
-from torch.utils.data import Dataset, DistributedSampler
+import numpy as np
+import torch
+from torch.utils.data import Dataset, DistributedSampler, Sampler
 
 
 class BatchDistributedSampler(DistributedSampler):
@@ -87,3 +89,53 @@ class BatchDistributedSampler(DistributedSampler):
         if self.drop_last_batch:
             return per_replica_samples // self.batch_size
         return ceil(per_replica_samples / self.batch_size)
+
+
+class ChunkShuffleSampler(Sampler):
+    """``EXPERIMENTAL`` Sampler that shuffles contiguous chunks of observations.
+
+    Meant for data that is slow to access at random, e.g., an :class:`~anndata.AnnData` object
+    backed on disk. The observations to load are split into chunks that are contiguous in the
+    underlying data. Each iteration yields the positions of ``preload_nchunks`` randomly chosen
+    chunks, which can be read with a few sequential reads. The consumer is expected to shuffle
+    the observations of these chunks in memory and split them into minibatches, as
+    :class:`~scvi.dataloaders.AnnDataLoader` does when given ``chunk_size``.
+
+    The randomness of a minibatch is thus limited to ``chunk_size * preload_nchunks``
+    observations drawn from ``preload_nchunks`` places of the data, instead of the whole data.
+
+    Parameters
+    ----------
+    indices
+        Indices of the observations to load in the underlying data, in the order of the dataset
+        this sampler is used with (i.e., position ``i`` of the dataset is observation
+        ``indices[i]``).
+    chunk_size
+        Number of observations per chunk.
+    preload_nchunks
+        Number of chunks yielded together.
+    """
+
+    def __init__(self, indices, chunk_size: int, preload_nchunks: int = 32):
+        if not isinstance(chunk_size, int | np.integer) or chunk_size < 1:
+            raise ValueError("`chunk_size` must be a positive integer.")
+        if not isinstance(preload_nchunks, int | np.integer) or preload_nchunks < 1:
+            raise ValueError("`preload_nchunks` must be a positive integer.")
+        self.chunk_size = int(chunk_size)
+        self.preload_nchunks = int(preload_nchunks)
+        # positions of the dataset, ordered by where the observations are in the data
+        self._order = np.argsort(np.asarray(indices), kind="stable")
+        self.n_chunks = ceil(len(self._order) / self.chunk_size)
+
+    def __iter__(self):
+        """Iterates over lists of dataset positions, ``preload_nchunks`` chunks at a time."""
+        chunk_order = torch.randperm(self.n_chunks).numpy()
+        for start in range(0, self.n_chunks, self.preload_nchunks):
+            chunks = np.sort(chunk_order[start : start + self.preload_nchunks])
+            yield np.concatenate(
+                [self._order[c * self.chunk_size : (c + 1) * self.chunk_size] for c in chunks]
+            ).tolist()
+
+    def __len__(self) -> int:
+        """Return the number of groups of chunks yielded per epoch."""
+        return ceil(self.n_chunks / self.preload_nchunks)

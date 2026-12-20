@@ -10,6 +10,7 @@ from torch.nn.functional import one_hot
 
 from scvi import REGISTRY_KEYS, settings
 from scvi.data._constants import ADATA_MINIFY_TYPE
+from scvi.distributions._utils import _needs_cpu_detour
 from scvi.module._constants import MODULE_KEYS
 from scvi.module.base import (
     BaseMinifiedModeModuleClass,
@@ -557,14 +558,14 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
         kl_weight: torch.Tensor | float = 1.0,
     ) -> LossOutput:
         """Compute the loss."""
-        from torch.distributions import kl_divergence
+        from scvi.module._utils import _kl_divergence
 
         x = tensors[REGISTRY_KEYS.X_KEY]
-        kl_divergence_z = kl_divergence(
+        kl_divergence_z = _kl_divergence(
             inference_outputs[MODULE_KEYS.QZ_KEY], generative_outputs[MODULE_KEYS.PZ_KEY]
         ).sum(dim=-1)
         if not self.use_observed_lib_size:
-            kl_divergence_l = kl_divergence(
+            kl_divergence_l = _kl_divergence(
                 inference_outputs[MODULE_KEYS.QL_KEY], generative_outputs[MODULE_KEYS.PL_KEY]
             ).sum(dim=1)
         else:
@@ -585,6 +586,8 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
                 "z": inference_outputs["z"],
                 "batch": tensors[REGISTRY_KEYS.BATCH_KEY],
                 "labels": tensors[REGISTRY_KEYS.LABELS_KEY],
+                # counts, used for the pre-integration PCA of the scib PCR comparison metric
+                "x": tensors[REGISTRY_KEYS.X_KEY],
             }
         else:
             extra_metrics_payload = {}
@@ -646,12 +649,11 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
 
         dist = generative_outputs[MODULE_KEYS.PX_KEY]
         if self.gene_likelihood == "poisson":
-            # TODO: NEED TORCH MPS FIX for 'aten::poisson'
-            dist = (
-                Poisson(torch.clamp(dist.rate.to("cpu"), max=max_poisson_rate))
-                if self.device.type == "mps"
-                else Poisson(torch.clamp(dist.rate, max=max_poisson_rate))
-            )
+            on_mps = self.device.type == "mps"
+            rate = torch.clamp(dist.rate, max=max_poisson_rate)
+            if _needs_cpu_detour(on_mps, torch.poisson):
+                rate = rate.to("cpu")
+            dist = Poisson(rate)
 
         # (n_obs, n_vars) if n_samples == 1, else (n_samples, n_obs, n_vars)
         samples = dist.sample()

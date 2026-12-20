@@ -91,6 +91,7 @@ class DecoderADT(torch.nn.Module):
             dropout_rate=dropout_rate,
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
+            inject_covariates=deep_inject_covariates,
         )
         self.py_fore_scale_decoder = FCLayers(
             n_in=n_hidden + n_input,
@@ -121,6 +122,7 @@ class DecoderADT(torch.nn.Module):
             dropout_rate=dropout_rate,
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
+            inject_covariates=deep_inject_covariates,
         )
 
         # background mean parameters second decoder
@@ -147,6 +149,7 @@ class DecoderADT(torch.nn.Module):
             dropout_rate=dropout_rate,
             use_batch_norm=use_batch_norm,
             use_layer_norm=use_layer_norm,
+            inject_covariates=deep_inject_covariates,
         )
 
     def forward(self, z: torch.Tensor, *cat_list: int):
@@ -535,7 +538,6 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         self.n_obs = n_obs
         self.modality_weights = modality_weights
         self.modality_penalty = modality_penalty
-        self.n_modalities = int(n_input_genes > 0) + int(n_input_regions > 0)
         max_n_modalities = 3
         if modality_weights == "equal":
             mod_weights = torch.ones(max_n_modalities)
@@ -886,6 +888,8 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
                 "z": inference_outputs["z"],
                 "batch": tensors[REGISTRY_KEYS.BATCH_KEY],
                 "labels": tensors[REGISTRY_KEYS.LABELS_KEY],
+                # counts, used for the pre-integration PCA of the scib PCR comparison metric
+                "x": tensors[REGISTRY_KEYS.X_KEY],
             }
         else:
             extra_metrics_payload = {}
@@ -914,6 +918,10 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
 
     def get_reconstruction_loss_accessibility(self, x, p, d):
         """Computes the reconstruction loss for the accessibility data."""
+        if x.shape[-1] == 0:
+            # BCELoss asserts on a zero-element tensor on MPS; the loss over no features is 0
+            # regardless of backend, so skip the call rather than special-case the device.
+            return torch.zeros(x.shape[:-1], device=x.device, dtype=x.dtype)
         reg_factor = torch.sigmoid(self.region_factors) if self.region_factors is not None else 1
         return torch.nn.BCELoss(reduction="none")(p * d * reg_factor, (x > 0).float()).sum(dim=-1)
 

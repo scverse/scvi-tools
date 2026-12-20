@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 
 from scvi import REGISTRY_KEYS
 from scvi.data import AnnDataManager
@@ -6,6 +7,57 @@ from scvi.data._utils import get_anndata_attribute
 
 from ._ann_dataloader import AnnDataLoader
 from ._concat_dataloader import ConcatDataLoader
+
+
+def _group_indices_by_label(
+    labels: np.ndarray,
+    indices,
+    indices_array: np.ndarray,
+    unlabeled_category,
+) -> list[np.ndarray]:
+    """Group the loaded observations by label.
+
+    Returns one array per labeled category in ``np.unique(labels)`` order (i.e., over all
+    observations, excluding ``unlabeled_category``), holding the elements of ``indices_array``
+    whose label is that category, in their order of appearance. Categories with no observation
+    in ``indices`` get an empty array.
+
+    Parameters
+    ----------
+    labels
+        Labels of all observations.
+    indices
+        Indexer of the loaded observations into ``labels``.
+    indices_array
+        ``indices`` as an array.
+    unlabeled_category
+        Category to leave out.
+    """
+    unique_labels = np.unique(labels)
+    subset_labels = labels[indices]
+
+    # One pass over the observations instead of one comparison pass per category.
+    groups = None
+    try:
+        codes = pd.Index(unique_labels).get_indexer(subset_labels)
+        # Only trust the grouping if it agrees with ``==``, which is what defines membership
+        # (e.g., NaN is never equal to itself).
+        if not (codes < 0).any() and bool(np.all(unique_labels[codes] == subset_labels)):
+            order = np.argsort(codes, kind="stable")
+            counts = np.bincount(codes, minlength=len(unique_labels))
+            groups = np.split(order, np.cumsum(counts)[:-1])
+    except (TypeError, ValueError, pd.errors.InvalidIndexError):
+        groups = None
+
+    labeled_locs = []
+    for i, label in enumerate(unique_labels):
+        if label != unlabeled_category:
+            if groups is not None:
+                label_loc_idx = groups[i]
+            else:
+                label_loc_idx = np.where(subset_labels == label)[0]
+            labeled_locs.append(indices_array[label_loc_idx])
+    return labeled_locs
 
 
 class SemiSupervisedDataLoader(ConcatDataLoader):
@@ -64,12 +116,9 @@ class SemiSupervisedDataLoader(ConcatDataLoader):
         ).ravel()
 
         # save a nested list of the indices per labeled category
-        self.labeled_locs = []
-        for label in np.unique(labels):
-            if label != labels_state_registry.unlabeled_category:
-                label_loc_idx = np.where(labels[indices] == label)[0]
-                label_loc = self.indices[label_loc_idx]
-                self.labeled_locs.append(label_loc)
+        self.labeled_locs = _group_indices_by_label(
+            labels, indices, self.indices, labels_state_registry.unlabeled_category
+        )
         labelled_idx = self.subsample_labels()
 
         super().__init__(

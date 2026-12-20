@@ -18,8 +18,3 @@ def rowwise_max_excluding_diagonal(matrix: Tensor) -> Tensor:
         .max(axis=1)
         .values
     )
-
-
-def simple_reciprocal(w: Tensor, eps: float = 1e-6) -> Tensor:
-    """Convert distances to similarities via a reciprocal."""
-    return 1.0 / (w + eps)

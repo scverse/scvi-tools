@@ -1,11 +1,26 @@
-from itertools import cycle
-
 import numpy as np
 from torch.utils.data import DataLoader
 
 from scvi.data import AnnDataManager
 
 from ._ann_dataloader import AnnDataLoader
+
+
+def _cycle(dataloader):
+    """Iterate over ``dataloader`` indefinitely, restarting it each time it is exhausted.
+
+    Unlike :func:`itertools.cycle`, this does not keep a copy of every item yielded during the
+    first pass (which, for a data loader, is every dense minibatch of the epoch). Each pass
+    creates a fresh iterator, so a shuffling data loader is reshuffled rather than replayed.
+    Stops if a pass yields nothing, so that an empty data loader cannot loop forever.
+    """
+    while True:
+        is_empty = True
+        for batch in dataloader:
+            is_empty = False
+            yield batch
+        if is_empty:
+            return
 
 
 class ConcatDataLoader(DataLoader):
@@ -73,7 +88,9 @@ class ConcatDataLoader(DataLoader):
             )
         lens = [len(dl) for dl in self.dataloaders]
         self.largest_dl = self.dataloaders[np.argmax(lens)]
-        self.data_loader_kwargs.pop("drop_dataset_tail", None)
+        # AnnDataLoader-only options; torch's DataLoader does not accept them
+        for key in ("drop_dataset_tail", "chunk_size", "preload_nchunks"):
+            self.data_loader_kwargs.pop(key, None)
         super().__init__(self.largest_dl, **self.data_loader_kwargs)
 
     def __len__(self):
@@ -87,7 +104,9 @@ class ConcatDataLoader(DataLoader):
         is the same as indices_list.
         """
         if not self._distributed_sampler:
-            iter_list = [cycle(dl) if dl != self.largest_dl else dl for dl in self.dataloaders]
+            iter_list = [
+                _cycle(dl) if dl is not self.largest_dl else dl for dl in self.dataloaders
+            ]
             strict = True
         else:
             iter_list = self.dataloaders

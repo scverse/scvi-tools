@@ -148,7 +148,7 @@ class AUTOZI(VAEMixin, UnsupervisedTrainingMixin, RNASeqMixin, BaseModelClass):
             library_log_vars=library_log_vars,
             **model_kwargs,
         )
-        self.model_summary_string = (
+        self._model_summary_string = (
             f"AutoZI Model with the following params: \nn_hidden: {n_hidden}, "
             f"n_latent: {n_latent}, n_layers: {n_layers}, dropout_rate: {dropout_rate}, "
             f"dispersion: {dispersion}, latent_distribution: {latent_distribution}, "
@@ -242,11 +242,6 @@ class AUTOZI(VAEMixin, UnsupervisedTrainingMixin, RNASeqMixin, BaseModelClass):
                 if not self.use_observed_lib_size:
                     ql = inf_outputs["ql"]
                     library = inf_outputs["library"]
-                    (
-                        local_library_log_means,
-                        local_library_log_vars,
-                    ) = self.module._compute_local_library_params(batch_index)
-
                     p_l = gen_outputs["pl"].log_prob(library).sum(dim=-1)
 
                     q_l_x = ql.log_prob(library).sum(dim=-1)

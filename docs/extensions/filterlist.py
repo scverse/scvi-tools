@@ -10,7 +10,6 @@ import json
 # Here we define the order of the model groups
 # as they should appear in the list
 GROUP_ORDER = [
-    "Quick start",
     "scRNA-seq",
     "ATAC-seq",
     "scBS-seq",
@@ -27,13 +26,9 @@ GROUP_ORDER = [
 class cardnode(nodes.container, nodes.Element):
     """A custom node representing a card in the documentation."""
 
-    pass
-
 
 class listnode(nodes.General, nodes.Element):
     """A custom node representing a list of cards in the documentation."""
-
-    pass
 
 
 def visit_card_node(self, node):
@@ -96,6 +91,7 @@ class CardDirective(SphinxDirective):
     option_spec = {
         "path": directives.unchanged,  # link to the tutorial
         "tags": directives.unchanged,  # tags for the tutorial
+        "title": directives.unchanged,  # explicit title, required for external links
     }
 
     def run(self):
@@ -108,9 +104,13 @@ class CardDirective(SphinxDirective):
         """
         path = self.options.get("path", [])
         tags = self.options.get("tags", [])
+        is_external = path.startswith("http://") or path.startswith("https://")
 
         # Get the tutorial's title
-        title = self.get_notebook_title(path)
+        if is_external:
+            title = self.options.get("title", path)
+        else:
+            title = self.get_notebook_title(path)
 
         # Get the model group from the model group's index file
         group = self.get_index_header()
@@ -121,7 +121,7 @@ class CardDirective(SphinxDirective):
         # Insert HTML content into the card node
         card_html = CARD_HTML.format(
             tags=tags,
-            link=(f"{path}.html"),
+            link=(path if is_external else f"{path}.html"),
             header=title,
             card_description=self.content[0],
             group=group,

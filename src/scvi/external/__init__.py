@@ -13,6 +13,7 @@ from .solo import SOLO
 from .sysvi import SysVI
 from .totalanvi import TOTALANVI
 from .velovi import VELOVI
+from .vivs import VIVS
 
 __all__ = [
     "SCAR",
@@ -32,4 +33,5 @@ __all__ = [
     "METHYLANVI",
     "CYTOVI",
     "DRVI",
+    "VIVS",
 ]

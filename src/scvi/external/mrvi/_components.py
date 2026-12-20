@@ -407,8 +407,16 @@ class AttentionBlock(nn.Module):
         q, k, v = _to_heads(q), _to_heads(k), _to_heads(v)
 
         # Scaled dot-product attention
-        dropout_p = self.dropout_rate if self.training else 0.0
-        attn_out = F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p)
+        if self.training:
+            attn_out = F.scaled_dot_product_attention(q, k, v, dropout_p=self.dropout_rate)
+        else:
+            # Same computation written out explicitly. ``F.scaled_dot_product_attention`` cannot
+            # be used under ``torch.vmap`` without autograd on CUDA for large batches, which the
+            # downstream (eval-mode) analyses rely on.
+            attn_weight = torch.softmax(
+                torch.matmul(q, k.transpose(-2, -1)) * (self.depth_per_head**-0.5), dim=-1
+            )
+            attn_out = torch.matmul(attn_weight, v)
         # (batch, n_heads, outerprod_dim, depth_per_head)
 
         # Transpose back and flatten heads: → (batch, outerprod_dim, n_heads * depth_per_head)

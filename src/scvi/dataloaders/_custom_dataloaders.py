@@ -22,6 +22,25 @@ if TYPE_CHECKING:
     import tiledbsoma as soma
 
 
+def _join_obs_columns(obs_df: pd.DataFrame, column_names: list[str], sep: str) -> pd.Series:
+    """Concatenate the string values of ``column_names`` row-wise, separated by ``sep``.
+
+    Vectorized equivalent of ``obs_df[column_names].astype(str).agg(sep.join, axis=1)``, which
+    calls ``sep.join`` in Python once per row. Like it, raises a ``TypeError`` if a value is
+    still missing after the conversion to strings (rather than propagating the missing value
+    into the key).
+    """
+    columns = obs_df[column_names].astype(str)
+    joined = columns.iloc[:, 0]
+    if columns.shape[1] > 1:
+        joined = joined.str.cat([columns.iloc[:, i] for i in range(1, columns.shape[1])], sep=sep)
+    if joined.isna().any():
+        raise TypeError(
+            f"Cannot build a key from obs columns {column_names}: they contain missing values."
+        )
+    return joined.rename(None)
+
+
 class MappedCollectionDataModule(LightningDataModule):
     @dependencies("lamindb")
     def __init__(
@@ -539,47 +558,39 @@ class TileDBDataModule(LightningDataModule):
         #   1. read obs DataFrame for the whole query result set
         #   2. add scvi_batch column
         #   3. fit LabelEncoder to the scvi_batch column's unique values
+        # Read the obs columns needed for all encoders with a single query, rather than one
+        # query per encoder.
+        obs_columns = []
         if batch_labels is None:
-            cols_sel = (
-                self.batch_column_names
-                if self.label_keys is None
-                else self.batch_column_names + self.label_keys
-            )
-            cols_sel = (
-                cols_sel
-                if self._categorical_covariate_keys is None
-                else cols_sel + self._categorical_covariate_keys
-            )
-            cols_sel = (
-                cols_sel
-                if self._continuous_covariate_keys is None
-                else cols_sel + self._continuous_covariate_keys
-            )
+            obs_columns += self.batch_column_names
+        for keys in (label_keys, sample_key, categorical_covariate_keys):
+            if keys is not None:
+                obs_columns += keys
+        obs_columns = list(dict.fromkeys(obs_columns))
+        obs_df = (
+            self.query.obs(column_names=obs_columns).concat().to_pandas() if obs_columns else None
+        )
 
-            obs_df = self.query.obs(column_names=cols_sel).concat().to_pandas()
-            obs_df = obs_df[cols_sel]
-            self._add_batch_col(obs_df, inplace=True)
-            batch_labels = obs_df[self.batch_colname].unique()
+        if batch_labels is None:
+            batch_labels = _join_obs_columns(
+                obs_df, self.batch_column_names, self.batch_colsep
+            ).unique()
         self.batch_labels = batch_labels
         self.batch_encoder = LabelEncoder().fit(self.batch_labels)
 
         if label_keys is not None:
-            obs_label_df = self.query.obs(column_names=self.label_keys).concat().to_pandas()
-            obs_label_df = obs_label_df[self.label_keys]
-            self._add_label_col(obs_label_df, inplace=True)
-            labels = obs_label_df[self.label_colname].unique()
+            label_col = _join_obs_columns(obs_df, self.label_keys, self.labels_colsep)
+            labels = label_col.unique()
             self.labels = labels
             self.label_encoder = LabelEncoder().fit(self.labels)
-            self.labels_ = obs_label_df[self.label_colname].values
+            self.labels_ = label_col.values
 
         if sample_key is not None:
-            obs_sample_df = self.query.obs(column_names=self.sample_key).concat().to_pandas()
-            obs_sample_df = obs_sample_df[self.sample_key]
-            self._add_sample_col(obs_sample_df, inplace=True)
-            samples = obs_sample_df[self.sample_colname].unique()
+            sample_col = _join_obs_columns(obs_df, self.sample_key, self.sample_colsep)
+            samples = sample_col.unique()
             self.samples = samples
             self.sample_encoder = LabelEncoder().fit(self.samples)
-            self.samples_ = obs_sample_df[self.sample_colname].values
+            self.samples_ = sample_col.values
             sample_indices = self.sample_encoder.transform(self.samples_)
             counts = np.bincount(sample_indices, minlength=len(self.sample_encoder.classes_))
             self.n_obs_per_sample = torch.tensor(counts, dtype=torch.float32)
@@ -587,15 +598,13 @@ class TileDBDataModule(LightningDataModule):
             self.n_obs_per_sample = torch.tensor([])
 
         if categorical_covariate_keys is not None:
-            obs_categ_cov_df = (
-                self.query.obs(column_names=self._categorical_covariate_keys).concat().to_pandas()
+            categ_cov_col = _join_obs_columns(
+                obs_df, self._categorical_covariate_keys, self.categ_cov_colsep
             )
-            obs_categ_cov_df = obs_categ_cov_df[self._categorical_covariate_keys]
-            self._add_categ_cov_col(obs_categ_cov_df, inplace=True)
-            categ_cov = obs_categ_cov_df[self._categorical_covariate_colname].unique()
+            categ_cov = categ_cov_col.unique()
             self.categ_cov = categ_cov
             self.categ_cov_encoder = LabelEncoder().fit(self.categ_cov)
-            self.categ_cov_ = obs_categ_cov_df[self._categorical_covariate_colname].values
+            self.categ_cov_ = categ_cov_col.values
 
         _, _, self.device = parse_device_args(
             accelerator=accelerator, devices=device, return_device="torch"
@@ -666,18 +675,16 @@ class TileDBDataModule(LightningDataModule):
         # synthesize a new column for obs_df by concatenating the self.batch_column_names columns
         if not inplace:
             obs_df = obs_df.copy()
-        obs_df[self.batch_colname] = (
-            obs_df[self.batch_column_names].astype(str).agg(self.batch_colsep.join, axis=1)
+        obs_df[self.batch_colname] = _join_obs_columns(
+            obs_df, self.batch_column_names, self.batch_colsep
         )
         if self.labels is not None:
-            obs_df[self.label_colname] = (
-                obs_df[self.label_keys].astype(str).agg(self.labels_colsep.join, axis=1)
+            obs_df[self.label_colname] = _join_obs_columns(
+                obs_df, self.label_keys, self.labels_colsep
             )
         if self._categorical_covariate_keys is not None:
-            obs_df[self._categorical_covariate_colname] = (
-                obs_df[self._categorical_covariate_keys]
-                .astype(str)
-                .agg(self.categ_cov_colsep.join, axis=1)
+            obs_df[self._categorical_covariate_colname] = _join_obs_columns(
+                obs_df, self._categorical_covariate_keys, self.categ_cov_colsep
             )
         return obs_df
 
@@ -686,8 +693,8 @@ class TileDBDataModule(LightningDataModule):
         # the self.batch_column_names columns
         if not inplace:
             obs_label_df = obs_label_df.copy()
-        obs_label_df[self.label_colname] = (
-            obs_label_df[self.label_keys].astype(str).agg(self.labels_colsep.join, axis=1)
+        obs_label_df[self.label_colname] = _join_obs_columns(
+            obs_label_df, self.label_keys, self.labels_colsep
         )
         return obs_label_df
 
@@ -696,8 +703,8 @@ class TileDBDataModule(LightningDataModule):
         # the self.batch_column_names columns
         if not inplace:
             obs_sample_df = obs_sample_df.copy()
-        obs_sample_df[self.sample_colname] = (
-            obs_sample_df[self.sample_key].astype(str).agg(self.sample_colsep.join, axis=1)
+        obs_sample_df[self.sample_colname] = _join_obs_columns(
+            obs_sample_df, self.sample_key, self.sample_colsep
         )
         return obs_sample_df
 
@@ -706,10 +713,8 @@ class TileDBDataModule(LightningDataModule):
         # the self.batch_column_names columns
         if not inplace:
             obs_categ_cov_df = obs_categ_cov_df.copy()
-        obs_categ_cov_df[self._categorical_covariate_colname] = (
-            obs_categ_cov_df[self._categorical_covariate_keys]
-            .astype(str)
-            .agg(self.categ_cov_colsep.join, axis=1)
+        obs_categ_cov_df[self._categorical_covariate_colname] = _join_obs_columns(
+            obs_categ_cov_df, self._categorical_covariate_keys, self.categ_cov_colsep
         )
         return obs_categ_cov_df
 

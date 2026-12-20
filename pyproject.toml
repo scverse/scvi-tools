@@ -4,7 +4,7 @@ requires = [ "hatchling" ]
 
 [project]
 name = "scvi-tools"
-version = "1.6.0"
+version = "1.5.3"
 description = "Deep probabilistic analysis of single-cell omics data."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -26,6 +26,7 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Scientific/Engineering :: Bio-Informatics",
 ]
 dependencies = [
@@ -40,7 +41,7 @@ dependencies = [
   "pandas",
   "pyro-ppl",
   "rich",
-  "scanpy[skmisc]>=1.10",
+  "scanpy[skmisc]>=1.11",
   "scikit-learn",
   "scipy",
   "sparse>=0.14",
@@ -73,7 +74,7 @@ optional-dependencies.cuda13 = [
 ]
 # for custom dataloaders
 optional-dependencies.dataloaders = [
-  "annbatch[zarrs]>=0.2",
+  "annbatch[zarrs]>=0.3",
   "cellxgene-census",
   "lamindb>=1.12.1",
   "tiledbsoma",
@@ -83,15 +84,17 @@ optional-dependencies.dataloaders = [
 # for files sharing or handling
 optional-dependencies.file-sharing = [ "fcswrite", "gdown", "pooch", "readfcs" ]
 # scvi.hub dependencies
-optional-dependencies.hub = [ "boto3", "dvc[s3]", "huggingface-hub" ]
+optional-dependencies.hub = [ "boto3", "dvc[s3]", "huggingface-hub", "requests" ]
 # for models interpretability
 optional-dependencies.interpretability = [ "captum", "decoupler", "shap" ]
 optional-dependencies.metal = [ "mlx", "mlx-metal", "torchaudio", "torchvision" ]
 # for mlflow
 optional-dependencies.mlflow = [ "gputil", "mlflow>=3.9", "nvidia-ml-py", "psutil" ]
 optional-dependencies.optional = [
+  "fastcluster",
   "igraph",
   "leidenalg",
+  "plotnine",
   "pynndescent",
   "scvi-tools[autotune,file-sharing,hub,interpretability,mlflow,parallel,regseq]",
 ]
@@ -118,7 +121,6 @@ optional-dependencies.tutorials = [
   "biomart",
   "jupyter",
   "matplotlib",
-  "plotnine",
   "scrublet",
   "scvi-tools[dataloaders,optional]",
   "seaborn",
@@ -146,17 +148,11 @@ doc = [
   "docutils>=0.8,!=0.18.*,!=0.19.*", # see https://github.com/scverse/cookiecutter-scverse/pull/205
   "ipykernel",
   "ipython",
-  "myst-nb>=1.1",
-  "myst-parser",
   "pandas",
-  "sphinx>=8.1,<9",
+  "scverse-doc[full]>=0.4",
+  "sphinx>=9.1",
   "sphinx-autodoc-typehints",
-  "sphinx-book-theme>=1",
-  "sphinx-copybutton",
-  "sphinx-design",
-  "sphinx-hoverxref",
   "sphinxcontrib-bibtex>=1",
-  "sphinxext-opengraph",
 ]
 
 [tool.hatch]
@@ -184,10 +180,10 @@ envs.hatch-test.overrides.matrix.deps.env-vars = [
 envs.hatch-test.dependency-groups = [ "dev", "test" ]
 envs.test-cuda.template = "hatch-test"
 envs.test-cuda.features = [ "cuda", "optional" ]
-envs.test-metal.template = "hatch-test"
-envs.test-metal.features = [ "metal", "optional" ]
 envs.test-dataloaders.template = "hatch-test"
 envs.test-dataloaders.features = [ "dataloaders", "optional" ]
+envs.test-metal.template = "hatch-test"
+envs.test-metal.features = [ "metal", "optional" ]
 envs.test-resolution.template = "hatch-test"
 envs.test-resolution.features = [ "optional" ]
 envs.test-resolution.env-vars.UV_PRERELEASE = "allow"
@@ -265,11 +261,11 @@ ini_options.markers = [
 ini_options.xfail_strict = true
 
 [tool.coverage]
+run.source = [ "scvi" ]
 run.omit = [
   "**/test_*.py",
 ]
 run.patch = [ "subprocess" ]
-run.source = [ "scvi" ]
 
 [tool.jupytext]
 formats = "ipynb,md"

@@ -221,6 +221,9 @@ def test_scvi(gene_likelihood: str, n_latent: int):
     # test view_anndata_setup
     model.view_anndata_setup()
     model.view_anndata_setup(hide_state_registries=True)
+    # test view_registry
+    model.view_registry()
+    model.view_registry(hide_state_registries=True)
 
     assert model.is_trained is True
     z = model.get_latent_representation()
@@ -503,6 +506,20 @@ def test_scvi_error_on_es(n_latent: int):
     model = SCVI(adata, n_latent=n_latent)
     with pytest.raises(ValueError):
         model.train(1, train_size=1.0, early_stopping=True)
+
+
+@pytest.mark.parametrize("n_samples_overall", [10, 150])
+def test_scvi_normalized_expression_n_samples_overall_dataframe(n_samples_overall: int):
+    adata = synthetic_iid()
+    SCVI.setup_anndata(adata, batch_key="batch")
+    model = SCVI(adata, n_latent=5)
+    model.train(1, train_size=1.0)
+    indices = np.arange(50)
+    out = model.get_normalized_expression(
+        indices=indices, n_samples_overall=n_samples_overall, return_numpy=False
+    )
+    assert out.shape == (n_samples_overall, adata.n_vars)
+    assert out.index.isin(adata.obs_names[indices]).all()
 
 
 @pytest.mark.parametrize("n_latent", [5])
@@ -852,14 +869,10 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata2, dir_path)  # see here how those extra genes were removed
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata2, dir_path)
-    # model2 = SCVI(adata2, n_latent=n_latent)
-    # model2.train(1, check_val_every_n_epoch=1)
 
     adata3 = SCVI.prepare_query_anndata(adata2, dir_path, inplace=False)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata3, dir_path)
-    # model3 = SCVI(adata3, n_latent=n_latent)
-    # model3.train(1, check_val_every_n_epoch=1)
 
     # try the opposite - with the categ covariate - raise the error
     # adata4 has more genes and a perfect subset of adata1
@@ -889,8 +902,6 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata6, dir_path)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata6, dir_path)
-    # model6 = SCVI(adata6, n_latent=n_latent)
-    # model6.train(1, check_val_every_n_epoch=1)
 
     # try only cont - missing the categ cov
     adata7 = synthetic_iid(n_genes=110)
@@ -899,8 +910,6 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata7, dir_path)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata7, dir_path)
-    # model7 = SCVI(adata7, n_latent=n_latent)
-    # model7.train(1, check_val_every_n_epoch=1)
 
     # try also additional categ cov - it expects cont1
     adata8 = synthetic_iid(n_genes=110)
@@ -911,8 +920,6 @@ def test_scarches_data_prep_with_categorial_covariates(save_path):
     SCVI.prepare_query_anndata(adata8, dir_path)
     with pytest.raises(KeyError):
         SCVI.load_query_data(adata8, dir_path)
-    # model8 = SCVI(adata8, n_latent=n_latent)
-    # model8.train(1, check_val_every_n_epoch=1)
 
     # try also additional categ cov - it works
     adata9 = synthetic_iid(n_genes=110)

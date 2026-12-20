@@ -560,3 +560,53 @@ def test_function_based_pyro_module():
         batch_size=256,
         lr=0.01,
     )
+
+
+def test_pyro_sample_posterior_minibatches_sampled_once(monkeypatch):
+    """Every minibatch is sampled once and chunked summaries match unchunked ones."""
+    import scvi
+
+    adata = synthetic_iid()  # 400 cells
+    BayesianRegressionModel.setup_anndata(adata)
+    mod = BayesianRegressionModel(adata, per_cell_weight=True)
+    mod.train(max_epochs=1, batch_size=128, lr=0.01, train_size=1)
+
+    calls = []
+    orig = mod._get_posterior_samples
+
+    def counting(*args, **kwargs):
+        calls.append(kwargs.get("return_sites"))
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "_get_posterior_samples", counting)
+    results = {}
+    for freq in (None, 1, 2):
+        calls.clear()
+        scvi.settings.seed = 0
+        results[freq] = mod.sample_posterior(
+            num_samples=7,
+            batch_size=100,  # 4 minibatches
+            return_samples=True,
+            summary_frequency=freq,
+            accelerator="cpu",
+        )
+        # 4 minibatches of local variables + 1 call for the global variables
+        assert len(calls) == 5
+        samples = results[freq]["posterior_samples"]
+        assert samples["per_cell_weights"].shape == (7, adata.n_obs, 1)
+        assert results[freq]["post_sample_means"]["per_cell_weights"].shape == (adata.n_obs, 1)
+        assert samples["sigma"].shape[0] == 7
+
+    for freq in (1, 2):
+        for summary in results[None]:
+            for site in results[None][summary]:
+                np.testing.assert_array_equal(
+                    results[freq][summary][site], results[None][summary][site]
+                )
+    # samples of the local variable are drawn from the guide, aligned with the cells
+    loc = mod.module.guide.locs.per_cell_weights.detach().cpu().numpy().ravel()
+    scale = mod.module.guide.scales.per_cell_weights.detach().cpu().numpy().ravel()
+    means = results[None]["post_sample_means"]["per_cell_weights"].ravel()
+    z = (means - loc) / (scale / np.sqrt(7))
+    assert np.abs(z).max() < 6
+    assert abs(z.mean()) < 6 / np.sqrt(len(z))

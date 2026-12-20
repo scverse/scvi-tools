@@ -1,7 +1,9 @@
 import copy
 import logging
+from math import ceil
 
 import numpy as np
+import torch
 from torch.utils.data import (
     BatchSampler,
     DataLoader,
@@ -13,7 +15,7 @@ from torch.utils.data import (
 from scvi import settings
 from scvi.data import AnnDataManager
 
-from ._samplers import BatchDistributedSampler
+from ._samplers import BatchDistributedSampler, ChunkShuffleSampler
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,21 @@ class AnnDataLoader(DataLoader):
         ``EXPERIMENTAL`` If ``True``, loads data with sparse CSR or CSC layout as a
         :class:`~torch.Tensor` with the same layout. Can lead to speedups in data transfers to
         GPUs, depending on the sparsity of the data.
+    chunk_size
+        ``EXPERIMENTAL`` If not ``None`` and ``shuffle`` is ``True``, shuffles contiguous chunks
+        of ``chunk_size`` observations instead of single observations: ``preload_nchunks``
+        randomly chosen chunks are loaded at once, shuffled in memory and split into minibatches
+        of ``batch_size``. This replaces one read at random positions per minibatch with a few
+        sequential reads per ``chunk_size * preload_nchunks`` observations, which is much faster
+        for an :class:`~anndata.AnnData` object backed on disk. In exchange, a minibatch only
+        mixes observations from ``preload_nchunks`` places of the data, which matters if the
+        data is sorted (e.g., by batch or cell type), and ``chunk_size * preload_nchunks``
+        observations are held in memory. Ignored if ``shuffle`` is ``False``. Cannot be combined
+        with ``sampler``, ``distributed_sampler`` or ``load_sparse_tensor``. By default
+        (``None``), single observations are shuffled.
+    preload_nchunks
+        ``EXPERIMENTAL`` Number of chunks loaded at once. Only used if ``chunk_size`` is not
+        ``None``.
     **kwargs
         Additional keyword arguments passed into :class:`~torch.utils.data.DataLoader`.
 
@@ -84,8 +101,24 @@ class AnnDataLoader(DataLoader):
         iter_ndarray: bool = False,
         distributed_sampler: bool = False,
         load_sparse_tensor: bool = False,
+        chunk_size: int | None = None,
+        preload_nchunks: int = 32,
         **kwargs,
     ):
+        if chunk_size is not None:
+            if sampler is not None or distributed_sampler:
+                raise ValueError(
+                    "`chunk_size` cannot be combined with `sampler` or `distributed_sampler`."
+                )
+            if load_sparse_tensor:
+                raise ValueError("`chunk_size` cannot be combined with `load_sparse_tensor`.")
+            if not isinstance(chunk_size, int | np.integer) or chunk_size < 1:
+                raise ValueError("`chunk_size` must be a positive integer.")
+        # Only shuffled loading is chunked; `None` keeps one sampler draw per minibatch.
+        self._chunk_shuffle = chunk_size is not None and shuffle
+        self._chunk_batch_size = batch_size
+        self._chunk_drop_last = drop_last
+
         if indices is None:
             indices = np.arange(adata_manager.adata.shape[0])
         else:
@@ -110,7 +143,11 @@ class AnnDataLoader(DataLoader):
 
         # custom sampler for efficient minibatching on sparse matrices
         if sampler is None:
-            if not distributed_sampler:
+            if self._chunk_shuffle:
+                sampler = ChunkShuffleSampler(
+                    indices, chunk_size=chunk_size, preload_nchunks=preload_nchunks
+                )
+            elif not distributed_sampler:
                 sampler_cls = SequentialSampler if not shuffle else RandomSampler
                 sampler = BatchSampler(
                     sampler=sampler_cls(self.dataset),
@@ -136,3 +173,58 @@ class AnnDataLoader(DataLoader):
             self.kwargs.update({"collate_fn": lambda x: x})
 
         super().__init__(self.dataset, **self.kwargs)
+
+    def __len__(self) -> int:
+        """Return the number of minibatches per epoch."""
+        if not self._chunk_shuffle:
+            return super().__len__()
+        n_obs = len(self.indices)
+        if self._chunk_drop_last:
+            return n_obs // self._chunk_batch_size
+        return ceil(n_obs / self._chunk_batch_size)
+
+    def __iter__(self):
+        """Iterate over minibatches."""
+        if not self._chunk_shuffle:
+            return super().__iter__()
+        return self._iter_chunk_shuffle(super().__iter__())
+
+    def _iter_chunk_shuffle(self, loaded_chunks):
+        """Shuffle each group of loaded chunks in memory and split it into minibatches.
+
+        Observations that do not fill a minibatch are carried over to the next group of chunks,
+        so that only the last minibatch of an epoch can be smaller than ``batch_size``.
+        """
+        batch_size = self._chunk_batch_size
+        remainder = None
+        for loaded in loaded_chunks:
+            n_loaded = len(next(iter(loaded.values())))
+            permutation = torch.randperm(n_loaded)
+            loaded = {key: _take(value, permutation) for key, value in loaded.items()}
+            if remainder is not None:
+                loaded = {key: _concatenate(remainder[key], loaded[key]) for key in loaded}
+            n_loaded = len(next(iter(loaded.values())))
+            n_full = (n_loaded // batch_size) * batch_size
+            for start in range(0, n_full, batch_size):
+                yield {key: value[start : start + batch_size] for key, value in loaded.items()}
+            remainder = (
+                {key: value[n_full:] for key, value in loaded.items()}
+                if n_full < n_loaded
+                else None
+            )
+        if remainder is not None and not self._chunk_drop_last:
+            yield remainder
+
+
+def _take(value, permutation: torch.Tensor):
+    """Reorder the observations of a loaded array or tensor."""
+    if isinstance(value, torch.Tensor):
+        return value[permutation.to(value.device)]
+    return value[permutation.numpy()]
+
+
+def _concatenate(first, second):
+    """Concatenate the observations of two loaded arrays or tensors."""
+    if isinstance(first, torch.Tensor):
+        return torch.cat([first, second])
+    return np.concatenate([first, second])

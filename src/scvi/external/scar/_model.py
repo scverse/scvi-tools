@@ -18,6 +18,7 @@ from scvi.model.base import (
     UnsupervisedTrainingMixin,
     VAEMixin,
 )
+from scvi.model.utils._annbatch_de_core import _as_numpy_array
 from scvi.utils import setup_anndata_dsp, track
 
 from ._module import SCAR_VAE
@@ -223,7 +224,7 @@ class SCAR(RNASeqMixin, VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             A filtered adata object, loaded from filtered_feature_bc_matrix using `scanpy.read`,
             gene filtering is recommended to save memory.
         raw_adata
-            A raw adata object, loaded from raw_feature_bc_matrix using :func:`~scanpy.read`.
+            A raw adata object, loaded from raw_feature_bc_matrix using `scanpy.read`.
         prob
             The probability of each gene, considered as containing ambient RNA if greater than prob
             (joint prob equals to the product of all genes for a droplet), by default 0.995.
@@ -248,19 +249,9 @@ class SCAR(RNASeqMixin, VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
             if dataloader is None and model.adata is None:
                 raise ValueError("Pass `dataloader` when calling on a model without AnnData.")
             if dataloader is not None:
-
-                def _as_numpy(x):
-                    if isinstance(x, torch.Tensor):
-                        if x.is_sparse:
-                            x = x.to_dense()
-                        return x.detach().cpu().numpy()
-                    if hasattr(x, "toarray"):
-                        return x.toarray()
-                    return np.asarray(x)
-
                 counts = []
                 for batch in dataloader:
-                    counts.append(_as_numpy(batch["X"]))
+                    counts.append(_as_numpy_array(batch["X"]))
                 raw_counts = np.concatenate(counts, axis=0)
                 raw_adata = None
                 adata = None
