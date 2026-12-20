@@ -59,13 +59,13 @@ class VIVS(VAEMixin, UnsupervisedTrainingMixin, BaseModelClass):
     xy_include_batch_in_input
         Whether to concatenate one-hot batch to the importance-score net's input.
     x_model
-        An already-trained :class:`~scvi.model.SCVI` or :class:`~scvi.external.SCVIVA`
+        An already-trained :class:`~scvi.model.SCVI` or :class:`~scviva.model.SCVIVA`
         instance (or any model whose ``.module`` is a :class:`~scvi.module.VAE` or
         subclass), registered on data compatible with ``adata``. When given, its trained
         module is reused (frozen) as the knockoff sampler, and VIVS's own generative
         training phase is skipped entirely. Models with a fundamentally different module
-        API (e.g. :class:`~scvi.model.DestVI`, :class:`~scvi.external.RESOLVI`,
-        :class:`~scvi.external.GIMVI`) are not supported here.
+        API (e.g. :class:`~scviva.model.DestVI`, :class:`~scviva.model.ResolVI`,
+        :class:`~scviva.model.GIMVI`) are not supported here.
     **module_kwargs
         Additional keyword arguments passed to ``VIVSModule``.
     """

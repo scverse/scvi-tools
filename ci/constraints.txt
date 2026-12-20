@@ -1,0 +1,7 @@
+# CI/docs-only install constraints, applied through UV_CONSTRAINT in the test workflows and
+# .readthedocs.yaml. They are NOT package requirements: scvi-tools itself does not pin these.
+#
+# pyro-ppl <= 1.9.2 fails at import time on torch 2.16, which removed torch.jit.script
+# (pyro/distributions/util.py). Remove this pin, and UV_CONSTRAINT from the workflows and
+# .readthedocs.yaml, once a pyro-ppl release supports torch 2.16.
+torch<2.16

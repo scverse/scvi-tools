@@ -94,7 +94,6 @@ It has many optional dependencies which expand its capabilities:
 - *parallel* - for parallelization engine
 - *interpretability* - for supervised models interpretability
 - *dataloaders* - for custom dataloaders use
-- *diagvi* - for DiagVI model (requires torch_geometric and geomloss)
 - *mlflow* - for MLflow support
 - *cuda* - for Linux-based OS CUDA 12 GPU support
 - *cuda13* - for Linux-based OS CUDA 13 GPU support
