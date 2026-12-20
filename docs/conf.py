@@ -172,7 +172,13 @@ extlinks = {
 intersphinx_mapping = intersphinx() | {
     "ipython": ("https://ipython.readthedocs.io/en/stable/", None),
     "sklearn": ("https://scikit-learn.org/stable/", None),
-    "torch": ("https://pytorch.org/docs/master/", None),
+    # docs.scipy.org often times out from CI runners, and with -W that fails the build:
+    # fall back to the inventory scipy publishes on GitHub Pages. Links still go to docs.scipy.org.
+    "scipy": (
+        "https://docs.scipy.org/doc/scipy/",
+        (None, "https://scipy.github.io/devdocs/objects.inv"),
+    ),
+    "torch": ("https://docs.pytorch.org/docs/stable/", None),
     # lightning.ai intermittently 404s on objects.inv from RTD builders; fall back to a local snapshot
     "lightning": (
         "https://lightning.ai/docs/pytorch/stable/",
