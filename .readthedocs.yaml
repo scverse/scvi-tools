@@ -12,7 +12,8 @@ build:
       - asdf global uv latest
     build:
       html:
-        - uvx hatch run docs:build
+        # CI-only torch pin until pyro supports torch 2.16, see ci/constraints.txt
+        - UV_CONSTRAINT=ci/constraints.txt uvx hatch run docs:build
         - mv docs/_build $READTHEDOCS_OUTPUT
 submodules:
   include:

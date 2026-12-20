@@ -60,6 +60,28 @@ nitpick_ignore = [
     ("py:class", "optional"),
     ("py:class", "return"),
     ("py:meth", "save_hyperparameters"),
+    # Type hint resolves to the private defining module instead of the public re-export.
+    ("py:class", "scvi.external.contrastivevi._contrastive_dataloader.ContrastiveDataLoader"),
+    # Spatial models and DiagVI were removed from the public API in v1.6; CHANGELOG.md
+    # keeps historical references to them that can no longer resolve.
+    ("py:class", "scvi.external.DestVI"),
+    ("py:class", "scvi.external.GimVI"),
+    ("py:class", "scvi.external.GIMVI"),
+    ("py:class", "scvi.external.GIMVI.save"),
+    ("py:class", "scvi.external.ResolVI"),
+    ("py:class", "scvi.external.RESOLVI"),
+    ("py:meth", "scvi.external.RESOLVI.differential_expression"),
+    ("py:class", "scvi.external.SCVIVA"),
+    ("py:class", "scvi.external.DiagVI"),
+    ("py:class", "scvi.external.DIAGVI"),
+    ("py:class", "scvi.external.Stereoscope"),
+    ("py:class", "scvi.external.RNAStereoscope"),
+    ("py:class", "scvi.external.SpatialStereoscope"),
+    ("py:class", "scvi.external.SpatialStereoscope.from_rna_model"),
+    ("py:class", "scvi.external.SpatialStereoscope.setup_anndata"),
+    ("py:class", "scvi.external.Tangram"),
+    ("py:class", "scvi.model.DestVI"),
+    ("py:func", "scvi.model.DestVI.from_rna_model"),
 ]
 
 # Add any Sphinx extension module names here, as strings. They can be
@@ -133,6 +155,9 @@ exclude_patterns = [
     *DEFAULTS.exclude_patterns,
     "tutorials/notebooks/.github/**",
     "tutorials/notebooks/README.md",
+    # Spatial models were removed from scvi-tools in v1.6. Their tutorials now live in scviva-tools,
+    # and docs/tutorials/index_spatial.md links there instead of to these local copies.
+    "tutorials/notebooks/spatial/**",
 ]
 
 # extlinks config
@@ -147,7 +172,13 @@ extlinks = {
 intersphinx_mapping = intersphinx() | {
     "ipython": ("https://ipython.readthedocs.io/en/stable/", None),
     "sklearn": ("https://scikit-learn.org/stable/", None),
-    "torch": ("https://pytorch.org/docs/master/", None),
+    # docs.scipy.org often times out from CI runners, and with -W that fails the build:
+    # fall back to the inventory scipy publishes on GitHub Pages. Links still go to docs.scipy.org.
+    "scipy": (
+        "https://docs.scipy.org/doc/scipy/",
+        (None, "https://scipy.github.io/devdocs/objects.inv"),
+    ),
+    "torch": ("https://docs.pytorch.org/docs/stable/", None),
     # lightning.ai intermittently 404s on objects.inv from RTD builders; fall back to a local snapshot
     "lightning": (
         "https://lightning.ai/docs/pytorch/stable/",
@@ -166,6 +197,7 @@ intersphinx_mapping = intersphinx() | {
     "rich": ("https://rich.readthedocs.io/en/stable/", None),
     "xarray": ("https://docs.xarray.dev/en/stable/", None),
     "torch_geometric": ("https://pytorch-geometric.readthedocs.io/en/latest/", None),
+    "scviva": ("https://docs.scviva-tools.org/en/latest/", None),
     # The registry names it "rapids-singlecell"; keep the key used before scverse-doc.
     "rapids_singlecell": ("https://rapids-singlecell.readthedocs.io/en/latest/", None),
 }
