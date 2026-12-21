@@ -107,9 +107,7 @@ MethylANVI posits the following factorized distribution for posterior inference
 
 :nowrap: true
 
-\begin{align}
-q_\phi(z_i, u_i, c_i \mid y_i, n_i, s_i)
-=
+# \begin{align} q_\phi(z_i, u_i, c_i \mid y_i, n_i, s_i)
 
 q_\phi(z_i \mid y_i, n_i, s_i)
 q_\phi(c_i \mid z_i)
