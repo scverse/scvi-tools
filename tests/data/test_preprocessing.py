@@ -162,15 +162,18 @@ def _reference_dna_sequence(adata, seq_len: int):
 
 @pytest.mark.parametrize("truncated", [False, True])
 def test_add_dna_sequence_matches_per_nucleotide_encoding(monkeypatch, truncated: bool):
+    import sys
+    from types import SimpleNamespace
+
     import numpy as np
     import pandas as pd
-
-    genomepy = pytest.importorskip("genomepy")
 
     from scvi.data import add_dna_sequence, synthetic_iid
     from scvi.data._preprocessing import _dna_to_code
 
-    monkeypatch.setattr(genomepy, "Genome", _FakeGenome)
+    # Stub the whole module: importing the real genomepy fails on Python builds without
+    # ssl.PROTOCOL_TLSv1 (through its mysql-connector-python<=8.4 dependency).
+    monkeypatch.setitem(sys.modules, "genomepy", SimpleNamespace(Genome=_FakeGenome))
 
     adata = synthetic_iid()
     adata = adata[:, :6].copy()

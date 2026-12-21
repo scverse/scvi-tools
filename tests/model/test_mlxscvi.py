@@ -77,7 +77,7 @@ def test_mlx_scvi_save_load(n_latent: int, save_path: str):
     )
 
     model.save(save_path, overwrite=True, save_anndata=True, prefix="mlx_")
-    model.view_setup_args(save_path)
+    model.view_setup_args(save_path, prefix="mlx_")
     model = mlxSCVI.load(save_path, prefix="mlx_")
     model.get_latent_representation()
 
