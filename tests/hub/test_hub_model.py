@@ -265,6 +265,7 @@ def test_hub_model_save(save_anndata: bool, save_path: str):
     hub_model.save(overwrite=True)
 
 
+@pytest.mark.private  # ~50s in CI: the criticism report JIT-compiles umap/sparse/scanpy
 def test_prep_scvi_hub_model(save_path: str) -> HubModel:
     prep_scvi_hub_model(save_path)
 
