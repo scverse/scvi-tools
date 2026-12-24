@@ -49,6 +49,13 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
   {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
 
+#### Removed
+
+- Remove the spatial models `scvi.model.DestVI`, `scvi.external.GIMVI`, `scvi.external.RESOLVI`,
+  `scvi.external.SCVIVA`, `scvi.external.DIAGVI`, `scvi.external.RNAStereoscope`,
+  `scvi.external.SpatialStereoscope` and `scvi.external.Tangram`, with their tutorials, user guides
+  and the `diagvi` extra. They now live in [scVIVA-Tools](https://docs.scviva-tools.org/) {pr}`3908`.
+
 #### Fixed
 
 - `get_marginal_ll` draws exactly `n_mc_samples` Monte Carlo samples when `n_mc_samples_per_pass`

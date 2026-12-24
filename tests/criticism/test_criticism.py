@@ -113,6 +113,7 @@ def test_ppc_zero_fraction():
     assert ppc.metrics["zero_fraction"].columns.tolist() == ["model1", "model2", "Raw"]
 
 
+@pytest.mark.optional  # ~12s in CI: first-use numba JIT of sparse/scanpy/umap
 @pytest.mark.parametrize("n_genes", [50])
 def test_ppc_de(n_genes: int):
     adata = synthetic_iid(n_genes=n_genes)

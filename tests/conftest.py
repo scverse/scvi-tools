@@ -171,3 +171,25 @@ def set_seed(request):
 
     settings.seed = int(request.config.getoption("--seed"))
     return None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def fast_totalvi_protein_prior():
+    """Fit the empirical protein background prior of TOTALVI on fewer cells.
+
+    Every ``TOTALVI``/``TOTALANVI`` built on more than 10 proteins fits one Gaussian mixture per
+    sampled cell (100 cells per batch by default), which dominated the runtime of the tests
+    constructing these models. No test depends on the fitted values, so sampling fewer cells
+    keeps the code path covered at a fraction of the cost.
+    """
+    from scvi.model import TOTALVI
+
+    original = TOTALVI._get_totalvi_protein_priors
+
+    def _get_totalvi_protein_priors(self, adata, n_cells=10):
+        return original(self, adata, n_cells=n_cells)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(TOTALVI, "_get_totalvi_protein_priors", _get_totalvi_protein_priors)
+    yield
+    mp.undo()

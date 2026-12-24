@@ -18,6 +18,8 @@ permissions:
   contents: read
 
 env:
+  # CI-only pin, see ci/constraints.txt
+  UV_CONSTRAINT: ci/constraints.txt
   HATCH_ENV: test-cuda
   HATCH_PYTHON: "3.13"
 
@@ -51,7 +53,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Create hatch environment
         run: uvx hatch env create $HATCH_ENV
