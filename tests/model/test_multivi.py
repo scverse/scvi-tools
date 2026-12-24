@@ -552,6 +552,16 @@ def test_multivi_dispersion(dispersion: str, protein_dispersion: str):
     model.train(1)
 
 
+def test_multivae_negative_binomial_is_alias_for_nb():
+    module = MULTIVAE(n_input_regions=5, n_input_genes=10, gene_likelihood="negative_binomial")
+    assert module.gene_likelihood == "nb"
+
+
+def test_multivae_raises_on_unknown_gene_likelihood():
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        MULTIVAE(n_input_regions=5, n_input_genes=10, gene_likelihood="unknown")
+
+
 def test_get_reconstruction_loss_accessibility_handles_empty_regions():
     """RNA+protein-only MULTIVI configurations pass n_input_regions=0; the accessibility loss
     over zero features must be zero, not crash."""

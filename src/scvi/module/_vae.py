@@ -181,7 +181,7 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
         self.dispersion = dispersion
         self.n_latent = n_latent
         self.log_variational = log_variational
-        self.gene_likelihood = gene_likelihood
+        self.gene_likelihood = "nb" if gene_likelihood == "negative_binomial" else gene_likelihood
         self.n_batch = n_batch
         self.n_input = n_input
         self.n_labels = n_labels
@@ -531,6 +531,11 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
             px = Poisson(rate=px_rate, scale=px_scale)
         elif self.gene_likelihood == "normal":
             px = Normal(px_rate, px_r, normal_mu=px_scale)
+        else:
+            raise ValueError(
+                "`gene_likelihood` must be one of 'zinb', 'nb', 'poisson', 'normal', "
+                f"but got {self.gene_likelihood!r}."
+            )
 
         # Priors
         if self.use_observed_lib_size:

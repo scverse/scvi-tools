@@ -346,6 +346,13 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
 
         # expression
         # expression dispersion parameters
+        if gene_likelihood == "negative_binomial":
+            gene_likelihood = "nb"
+        if gene_likelihood not in ("zinb", "nb", "poisson"):
+            raise ValueError(
+                "`gene_likelihood` must be one of 'zinb', 'nb', 'poisson', "
+                f"but got {gene_likelihood!r}."
+            )
         self.gene_likelihood = gene_likelihood
         self.gene_dispersion = gene_dispersion
         if self.gene_dispersion == "gene":

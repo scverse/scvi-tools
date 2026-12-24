@@ -54,7 +54,7 @@ variance of the log library size over cells. The expression data are generated f
 distribution, which here, we denote as the $\mathrm{ObservationModel}$. While by default the
 $\mathrm{ObservationModel}$ is a $\mathrm{ZeroInflatedNegativeBinomial}$ (ZINB) distribution parameterized
 by its mean, inverse dispersion, and non-zero-inflation probability, respectively, users can pass
-`gene_likelihood = "negative_binomial"` to {class}`~scvi.model.MULTIVI`, for example, to use a simpler
+`gene_likelihood = "nb"` to {class}`~scvi.model.MULTIVI`, for example, to use a simpler
 $\mathrm{NegativeBinomial}$ distribution.
 
 For ATAC-seq, detecting a region as accessible ($y_{nj} > 0$) is
