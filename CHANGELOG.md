@@ -56,6 +56,13 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   `scvi.external.SpatialStereoscope` and `scvi.external.Tangram`, with their tutorials, user guides
   and the `diagvi` extra. They now live in [scVIVA-Tools](https://docs.scviva-tools.org/) {pr}`3908`.
 
+#### Fixed
+
+- `get_marginal_ll` draws exactly `n_mc_samples` Monte Carlo samples when `n_mc_samples_per_pass`
+  does not divide `n_mc_samples`; before, extra samples were drawn but not counted, which biased
+  the estimate upward. {meth}`scvi.model.TOTALVI.get_marginal_ll` with `return_mean=False` and
+  `scvi.external.CYTOVI.get_marginal_ll` no longer raise errors {pr}`4154`.
+
 ## Version 1.5
 
 ### 1.5.3 (2026-12-08)

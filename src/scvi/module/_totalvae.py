@@ -852,8 +852,8 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
 
         batch_log_lkl = torch.logsumexp(to_sum, dim=-1) - np.log(n_mc_samples)
         if return_mean:
-            log_lkl = torch.mean(batch_log_lkl).item()
-        return log_lkl
+            return torch.mean(batch_log_lkl).item()
+        return batch_log_lkl
 
     def on_load(self, model: BaseModelClass, **kwargs):
         manager = model.get_anndata_manager(model.adata, required=True)
