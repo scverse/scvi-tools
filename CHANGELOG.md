@@ -49,6 +49,13 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
   {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
 
+#### Fixed
+
+- Fix {class}`scvi.model.MULTIVI` silently training without the expression loss when
+  `gene_likelihood` is not supported. {class}`scvi.model.MULTIVI` and {class}`scvi.model.SCVI` now
+  accept `"negative_binomial"` as an alias for `"nb"` and raise a `ValueError` for unknown values,
+  {pr}`4171`.
+
 #### Removed
 
 - Remove the spatial models `scvi.model.DestVI`, `scvi.external.GIMVI`, `scvi.external.RESOLVI`,
