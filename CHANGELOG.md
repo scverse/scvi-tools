@@ -53,7 +53,8 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 
 - Fix {class}`scvi.model.MULTIVI` silently training without the expression loss when
   `gene_likelihood` is not supported. {class}`scvi.model.MULTIVI` and {class}`scvi.model.SCVI` now
-  accept `"negative_binomial"` as an alias for `"nb"` and raise a `ValueError` for unknown values.
+  accept `"negative_binomial"` as an alias for `"nb"` and raise a `ValueError` for unknown values,
+  {pr}`4171`.
 
 #### Removed
 
