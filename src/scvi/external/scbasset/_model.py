@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pandas as pd
 import torch
 
 from scvi.data import AnnDataManager
@@ -354,11 +353,8 @@ class SCBASSET(BaseModelClass):
         # SCBASSET.module.inference(...) takes `dna_code: torch.Tensor` as input
         # where `dna_code` is [batch_size, seq_length] and each value is [0,1,2,3]
         # where [0: A, 1: C, 2: G, 3: T].
-        motif_codes = pd.DataFrame([list(s) for s in motif_seqs]).applymap(_dna_to_code)
-        bg_codes = pd.DataFrame([list(s) for s in bg_seqs]).applymap(_dna_to_code)
-        # [batch_size, seq_length]
-        motif_codes = torch.from_numpy(np.array(motif_codes)).long()
-        bg_codes = torch.from_numpy(np.array(bg_codes)).long()
+        motif_codes = torch.tensor([[_dna_to_code(nt) for nt in s] for s in motif_seqs])
+        bg_codes = torch.tensor([[_dna_to_code(nt) for nt in s] for s in bg_seqs])
 
         # NOTE: SCBASSET uses a fixed size of 1344 bp. If motifs from a different source
         # than the above are used, we may need to truncate to match the model size.

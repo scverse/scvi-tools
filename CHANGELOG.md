@@ -80,6 +80,9 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
 
 #### Fixed
 
+- Fix {meth}`scvi.external.SCBASSET.get_tf_activity` raising an `AttributeError` with pandas 3
+  {pr}`4172`.
+
 - Fix float32 loss of precision in the gradient of the negative binomial log-likelihood with respect
   to `mu` in `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb` (and hence
   {class}`scvi.distributions.NegativeBinomial`,
