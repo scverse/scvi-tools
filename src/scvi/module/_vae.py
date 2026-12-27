@@ -181,7 +181,7 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
         self.dispersion = dispersion
         self.n_latent = n_latent
         self.log_variational = log_variational
-        self.gene_likelihood = gene_likelihood
+        self.gene_likelihood = "nb" if gene_likelihood == "negative_binomial" else gene_likelihood
         self.n_batch = n_batch
         self.n_input = n_input
         self.n_labels = n_labels
@@ -531,6 +531,11 @@ class VAE(EmbeddingModuleMixin, BaseMinifiedModeModuleClass):
             px = Poisson(rate=px_rate, scale=px_scale)
         elif self.gene_likelihood == "normal":
             px = Normal(px_rate, px_r, normal_mu=px_scale)
+        else:
+            raise ValueError(
+                "`gene_likelihood` must be one of 'zinb', 'nb', 'poisson', 'normal', "
+                f"but got {self.gene_likelihood!r}."
+            )
 
         # Priors
         if self.use_observed_lib_size:
@@ -785,7 +790,6 @@ class LDVAE(VAE):
         * ``'gene'`` - dispersion parameter of NB is constant per gene across cells
         * ``'gene-batch'`` - dispersion can differ between different batches
         * ``'gene-label'`` - dispersion can differ between different labels
-        * ``'gene-cell'`` - dispersion can differ for every gene in every cell
     log_variational
         Log(data+1) prior to encoding for numerical stability. Not normalization.
     gene_likelihood
@@ -828,6 +832,11 @@ class LDVAE(VAE):
     ):
         from scvi.nn import Encoder, LinearDecoderSCVI
 
+        if dispersion == "gene-cell":
+            raise ValueError(
+                "`dispersion='gene-cell'` is not supported by the linear decoder; use one of "
+                "'gene', 'gene-batch', 'gene-label'."
+            )
         super().__init__(
             n_input=n_input,
             n_batch=n_batch,

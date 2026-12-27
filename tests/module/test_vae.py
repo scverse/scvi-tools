@@ -151,3 +151,13 @@ def test_loss_kl_terms_equal_torch_kl_divergence(use_observed_lib_size):
     torch.testing.assert_close(
         losses.loss, torch.mean(reconst + (0.4 * kl_z + kl_l)), rtol=0, atol=0
     )
+
+
+def test_negative_binomial_is_alias_for_nb():
+    assert VAE(n_input=10, gene_likelihood="negative_binomial").gene_likelihood == "nb"
+
+
+def test_generative_raises_on_unknown_gene_likelihood():
+    vae = VAE(n_input=10, gene_likelihood="unknown")
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        vae.generative(torch.randn(4, 10), torch.zeros(4, 1), torch.zeros(4, 1))

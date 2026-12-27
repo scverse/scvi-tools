@@ -165,3 +165,22 @@ def test_sample_from_beta_distribution_stays_on_mps():
     sample = vae.sample_from_beta_distribution(alpha, beta)
     assert sample.device.type == "mps"
     assert sample.shape == (8, 50)
+
+
+@pytest.mark.parametrize("zero_inflation", ["gene", "gene-batch", "gene-label"])
+@pytest.mark.parametrize("learn_priors", [False, True])
+def test_autozi_zero_inflation(zero_inflation: str, learn_priors: bool):
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    AUTOZI.setup_anndata(adata, batch_key="batch", labels_key="labels")
+    priors = {"alpha_prior": None, "beta_prior": None} if learn_priors else {}
+    model = AUTOZI(adata, zero_inflation=zero_inflation, **priors)
+    model.train(1, train_size=0.5)
+
+
+def test_autozi_fixed_priors_are_kept():
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    AUTOZI.setup_anndata(adata)
+    model = AUTOZI(adata, alpha_prior=0.2, beta_prior=0.7)
+    params = model.get_alphas_betas()
+    np.testing.assert_allclose(params["alpha_prior"], 0.2, rtol=1e-5)
+    np.testing.assert_allclose(params["beta_prior"], 0.7, rtol=1e-5)
