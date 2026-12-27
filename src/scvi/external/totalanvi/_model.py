@@ -96,7 +96,7 @@ class TOTALANVI(SemisupervisedTrainingMixin, TOTALVI):
         self,
         adata: AnnOrMuData,
         n_latent: int = 20,
-        gene_dispersion: Literal["gene", "gene-batch", "gene-label", "gene-cell"] = "gene",
+        gene_dispersion: Literal["gene", "gene-batch", "gene-label"] = "gene",
         protein_dispersion: Literal["protein", "protein-batch", "protein-label"] = "protein",
         gene_likelihood: Literal["zinb", "nb"] = "nb",
         latent_distribution: Literal["normal", "ln"] = "normal",

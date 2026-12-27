@@ -212,6 +212,7 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         * ``'poisson'`` - Poisson
     gene_dispersion
         One of the following:
+
         * ``'gene'`` - dispersion parameter of NB is constant per gene across cells
         * ``'gene-batch'`` - dispersion can differ between different batches
         * ``'gene-label'`` - dispersion can differ between different labels
@@ -220,8 +221,8 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         One of the following:
 
         * ``'protein'`` - protein_dispersion parameter is constant per protein across cells
-        * ``'protein-batch'`` - protein_dispersion can differ between different batches NOT TESTED
-        * ``'protein-label'`` - protein_dispersion can differ between different labels NOT TESTED
+        * ``'protein-batch'`` - protein_dispersion can differ between different batches
+        * ``'protein-label'`` - protein_dispersion can differ between different labels
     n_hidden
         Number of nodes per hidden layer. If `None`, defaults to square root
         of number of regions.
@@ -270,8 +271,8 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         One of the following
 
         * ``'protein'`` - protein_dispersion parameter is constant per protein across cells
-        * ``'protein-batch'`` - protein_dispersion can differ between different batches NOT TESTED
-        * ``'protein-label'`` - protein_dispersion can differ between different labels NOT TESTED
+        * ``'protein-batch'`` - protein_dispersion can differ between different batches
+        * ``'protein-label'`` - protein_dispersion can differ between different labels
     extra_payload_autotune
         If ``True``, will return extra matrices in the loss output to be used during autotune
     """
@@ -321,6 +322,7 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         else:
             self.n_hidden = n_hidden
         self.n_batch = n_batch
+        self.n_labels = n_labels
 
         self.gene_likelihood = gene_likelihood
         self.latent_distribution = latent_distribution
@@ -346,6 +348,13 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
 
         # expression
         # expression dispersion parameters
+        if gene_likelihood == "negative_binomial":
+            gene_likelihood = "nb"
+        if gene_likelihood not in ("zinb", "nb", "poisson"):
+            raise ValueError(
+                "`gene_likelihood` must be one of 'zinb', 'nb', 'poisson', "
+                f"but got {gene_likelihood!r}."
+            )
         self.gene_likelihood = gene_likelihood
         self.gene_dispersion = gene_dispersion
         if self.gene_dispersion == "gene":
@@ -359,8 +368,7 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         else:
             raise ValueError(
                 "dispersion must be one of ['gene', 'gene-batch',"
-                " 'gene-label', 'gene-cell'], but input was "
-                "{}.format(self.dispersion)"
+                f" 'gene-label', 'gene-cell'], but input was {self.gene_dispersion!r}."
             )
 
         # expression encoder
@@ -762,7 +770,7 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         p = self.z_decoder_accessibility(decoder_input, batch_index, *categorical_input)
 
         # Expression Decoder
-        px_scale, _, px_rate, px_dropout = self.z_decoder_expression(
+        px_scale, px_r_cell, px_rate, px_dropout = self.z_decoder_expression(
             self.gene_dispersion,
             decoder_input,
             libsize_expr,
@@ -779,6 +787,8 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
             px_r = F.linear(F.one_hot(batch_index.squeeze(-1), self.n_batch).float(), self.px_r)
         elif self.gene_dispersion == "gene":
             px_r = self.px_r
+        elif self.gene_dispersion == "gene-cell":
+            px_r = px_r_cell
         px_r = torch.exp(px_r)
 
         # Protein Decoder
@@ -797,7 +807,7 @@ class MULTIVAE(BaseMinifiedModeModuleClass):
         return {
             "p": p,
             "px_scale": px_scale,
-            "px_r": torch.exp(self.px_r),
+            "px_r": px_r,
             "px_rate": px_rate,
             "px_dropout": px_dropout,
             "py_": py_,

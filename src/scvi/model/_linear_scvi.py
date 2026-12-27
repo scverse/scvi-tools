@@ -51,7 +51,6 @@ class LinearSCVI(
         * ``'gene'`` - dispersion parameter of NB is constant per gene across cells
         * ``'gene-batch'`` - dispersion can differ between different batches
         * ``'gene-label'`` - dispersion can differ between different labels
-        * ``'gene-cell'`` - dispersion can differ for every gene in every cell
     gene_likelihood
         One of:
 
@@ -96,7 +95,7 @@ class LinearSCVI(
         n_latent: int = 10,
         n_layers: int = 1,
         dropout_rate: float = 0.1,
-        dispersion: Literal["gene", "gene-batch", "gene-label", "gene-cell"] = "gene",
+        dispersion: Literal["gene", "gene-batch", "gene-label"] = "gene",
         gene_likelihood: Literal["zinb", "nb", "poisson"] = "nb",
         use_observed_lib_size: bool = False,
         latent_distribution: Literal["normal", "ln"] = "normal",
@@ -124,6 +123,7 @@ class LinearSCVI(
         self.module = self._module_cls(
             n_input=self.summary_stats.n_vars,
             n_batch=n_batch,
+            n_labels=self.summary_stats.n_labels,
             n_hidden=n_hidden,
             n_latent=n_latent,
             n_layers_encoder=n_layers,
