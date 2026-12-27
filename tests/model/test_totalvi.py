@@ -777,10 +777,10 @@ def test_totalvi_logits_backwards_compat(save_path: str):
     assert isinstance(model.module.decoder.activation_function_bg, ExpActivation)
 
 
-@pytest.mark.parametrize("gene_dispersion", ["gene", "gene-batch"])
-@pytest.mark.parametrize("protein_dispersion", ["protein", "protein-batch"])
+@pytest.mark.parametrize("gene_dispersion", ["gene", "gene-batch", "gene-label"])
+@pytest.mark.parametrize("protein_dispersion", ["protein", "protein-batch", "protein-label"])
 def test_totalvi_dispersion(gene_dispersion: str, protein_dispersion: str):
-    adata = synthetic_iid()
+    adata = synthetic_iid(batch_size=50, n_genes=20)
     TOTALVI.setup_anndata(
         adata,
         batch_key="batch",
@@ -907,3 +907,30 @@ def test_totalvi_posterior_predictive_sample_protein_efficiency(monkeypatch):
 
     protein_sample = model.posterior_predictive_sample(n_samples=1)["protein"]
     assert protein_sample.shape == model.adata.obsm["protein_expression"].shape
+
+
+def test_totalvi_gene_cell_dispersion_raises():
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    TOTALVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression")
+    with pytest.raises(ValueError, match="`gene_dispersion` must be one of"):
+        TOTALVI(adata, gene_dispersion="gene-cell")
+
+
+@pytest.mark.parametrize(
+    ("gene_likelihood", "expected"),
+    [("zinb", "zinb"), ("nb", "nb"), ("negative_binomial", "nb")],
+)
+def test_totalvi_gene_likelihood(gene_likelihood: str, expected: str):
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    TOTALVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression")
+    model = TOTALVI(adata, gene_likelihood=gene_likelihood)
+    assert model.module.gene_likelihood == expected
+    model.train(1, train_size=0.5)
+
+
+@pytest.mark.parametrize("gene_likelihood", ["poisson", "unknown"])
+def test_totalvi_unsupported_gene_likelihood_raises(gene_likelihood: str):
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    TOTALVI.setup_anndata(adata, protein_expression_obsm_key="protein_expression")
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        TOTALVI(adata, gene_likelihood=gene_likelihood)

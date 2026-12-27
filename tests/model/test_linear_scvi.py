@@ -155,3 +155,19 @@ def test_linear_scvi_with_minification(save_path):
     assert model.adata.raw is None
     minified_model_path = os.path.join(save_path, "linear_scvi_minified")
     model.save(minified_model_path, save_anndata=True, overwrite=True)
+
+
+@pytest.mark.parametrize("dispersion", ["gene", "gene-batch", "gene-label"])
+@pytest.mark.parametrize("gene_likelihood", ["zinb", "nb", "poisson"])
+def test_linear_scvi_dispersion_and_likelihood(dispersion: str, gene_likelihood: str):
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    LinearSCVI.setup_anndata(adata, batch_key="batch", labels_key="labels")
+    model = LinearSCVI(adata, dispersion=dispersion, gene_likelihood=gene_likelihood)
+    model.train(1, train_size=0.5)
+
+
+def test_linear_scvi_gene_cell_dispersion_raises():
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    LinearSCVI.setup_anndata(adata)
+    with pytest.raises(ValueError, match="not supported by the linear decoder"):
+        LinearSCVI(adata, dispersion="gene-cell")

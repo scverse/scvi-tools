@@ -164,7 +164,7 @@ class VarEncoder(Module):
         self,
         n_input: int,
         n_output: int,
-        mode: Literal["sample_feature", "feature", "linear"],
+        mode: Literal["sample_feature", "feature"],
         activation: Callable | None = None,
         exp_clip: bool = True,
     ):

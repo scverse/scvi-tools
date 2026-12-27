@@ -306,6 +306,11 @@ class SCAR_VAE(VAE):
             px = Binomial(total_count=torch.exp(size_factor).int(), probs=px_scale)
         elif self.gene_likelihood == "poisson":
             px = Poisson(rate=px_rate, scale=px_scale)
+        else:
+            raise ValueError(
+                "`gene_likelihood` must be one of 'zinb', 'nb', 'b', 'poisson', "
+                f"but got {self.gene_likelihood!r}."
+            )
 
         # Priors
         if self.use_observed_lib_size:
