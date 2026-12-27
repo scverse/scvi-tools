@@ -44,6 +44,34 @@ def test_scbasset_batch():
     assert hasattr(model.module, "batch_ids")
 
 
+@pytest.mark.parametrize("n_extra", [0, 1, 2, 3])
+def test_scbasset_get_tf_activity(tmp_path, monkeypatch, n_extra):
+    pytest.importorskip("Bio")
+    seqs = ["".join(s) for s in np.random.choice(list("ACGT"), size=(4, 1344 + n_extra))]
+    fasta = "".join(f">{i}\n{s}\n" for i, s in enumerate(seqs))
+    (tmp_path / "shuffled_peaks.fasta").write_text(fasta)
+    (tmp_path / "shuffled_peaks_motifs").mkdir()
+    (tmp_path / "shuffled_peaks_motifs" / "GATA1.fasta").write_text(fasta.replace("ACGT", "GATA"))
+
+    adata = _get_adata()
+    SCBASSET.setup_anndata(adata, dna_code_key=_DNA_CODE_KEY)
+    model = SCBASSET(adata)
+    model.is_trained_ = True
+    input_shapes = []
+    get_accessibility = model.module._get_accessibility
+
+    def _record_shape(dna_codes, **kwargs):
+        input_shapes.append(tuple(dna_codes.shape))
+        return get_accessibility(dna_codes=dna_codes, **kwargs)
+
+    monkeypatch.setattr(model.module, "_get_accessibility", _record_shape)
+    activity = model.get_tf_activity("GATA1", motif_dir=tmp_path)
+    # longer motif sequences are trimmed to the model input size
+    assert input_shapes == [(4, 1344), (4, 1344)]
+    assert activity.shape == (adata.n_vars,)
+    assert np.isfinite(activity).all()
+
+
 def test_scbasset_auroc_matches_cpu_on_large_batch():
     # torchmetrics' binary AUROC is wrong on MPS once the input reaches 65,536 elements
     # (upstream F.pad bug), so the loss must route it through the CPU there. Elsewhere
