@@ -531,10 +531,10 @@ def test_multivi_wrong_modality_order():
     assert de_expression.shape[0] == n_genes * groups
 
 
-@pytest.mark.parametrize("dispersion", ["gene"])
-@pytest.mark.parametrize("protein_dispersion", ["protein", "protein-batch"])
+@pytest.mark.parametrize("dispersion", ["gene", "gene-batch", "gene-label", "gene-cell"])
+@pytest.mark.parametrize("protein_dispersion", ["protein", "protein-batch", "protein-label"])
 def test_multivi_dispersion(dispersion: str, protein_dispersion: str):
-    mdata = synthetic_iid(return_mudata=True)
+    mdata = synthetic_iid(batch_size=50, n_genes=20, n_regions=20, return_mudata=True)
     MULTIVI.setup_mudata(
         mdata,
         batch_key="batch",
@@ -550,6 +550,16 @@ def test_multivi_dispersion(dispersion: str, protein_dispersion: str):
         protein_dispersion=protein_dispersion,
     )
     model.train(1)
+
+
+def test_multivae_negative_binomial_is_alias_for_nb():
+    module = MULTIVAE(n_input_regions=5, n_input_genes=10, gene_likelihood="negative_binomial")
+    assert module.gene_likelihood == "nb"
+
+
+def test_multivae_raises_on_unknown_gene_likelihood():
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        MULTIVAE(n_input_regions=5, n_input_genes=10, gene_likelihood="unknown")
 
 
 def test_get_reconstruction_loss_accessibility_handles_empty_regions():
