@@ -5,12 +5,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-import pandas as pd
 import torch
 
 from scvi.data import AnnDataManager
 from scvi.data._download import _download
-from scvi.data._preprocessing import _dna_to_code
+from scvi.data._preprocessing import _dna_seqs_to_codes
 from scvi.data.fields import CategoricalVarField, LayerField, ObsmField
 from scvi.dataloaders import DataSplitter
 from scvi.external.scbasset._module import REGISTRY_KEYS, ScBassetModule
@@ -354,11 +353,8 @@ class SCBASSET(BaseModelClass):
         # SCBASSET.module.inference(...) takes `dna_code: torch.Tensor` as input
         # where `dna_code` is [batch_size, seq_length] and each value is [0,1,2,3]
         # where [0: A, 1: C, 2: G, 3: T].
-        motif_codes = pd.DataFrame([list(s) for s in motif_seqs]).applymap(_dna_to_code)
-        bg_codes = pd.DataFrame([list(s) for s in bg_seqs]).applymap(_dna_to_code)
-        # [batch_size, seq_length]
-        motif_codes = torch.from_numpy(np.array(motif_codes)).long()
-        bg_codes = torch.from_numpy(np.array(bg_codes)).long()
+        motif_codes = torch.from_numpy(_dna_seqs_to_codes(motif_seqs, max(map(len, motif_seqs))))
+        bg_codes = torch.from_numpy(_dna_seqs_to_codes(bg_seqs, max(map(len, bg_seqs))))
 
         # NOTE: SCBASSET uses a fixed size of 1344 bp. If motifs from a different source
         # than the above are used, we may need to truncate to match the model size.
@@ -368,13 +364,14 @@ class SCBASSET(BaseModelClass):
         ]
         n_diff = motif_codes.shape[1] - model_input_size
         if n_diff > 0:
-            n_cut = n_diff // 2
+            # an odd `n_diff` trims one more nucleotide from the right than from the left
+            n_left = n_diff // 2
             logger.warning(
                 f"Motif size {motif_codes.shape[1]} != model input size {model_input_size}."
-                f" Trimming {n_cut} from each side."
+                f" Trimming {n_left} from the left and {n_diff - n_left} from the right."
             )
-            motif_codes = motif_codes[:, n_cut:-n_cut]
-            bg_codes = bg_codes[:, n_cut:-n_cut]
+            motif_codes = motif_codes[:, n_left : n_left + model_input_size]
+            bg_codes = bg_codes[:, n_left : n_left + model_input_size]
         if n_diff < 0:
             msg = f"Motif sizes {motif_codes.shape[1]} < model size {model_input_size}"
             raise ValueError(msg)
