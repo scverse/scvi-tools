@@ -222,6 +222,10 @@ html_theme_options = {
 html_sourcelink_suffix = ""
 # The user guide numbers and references equations with \tag and \ref, which math-core does not support.
 html_math_renderer = "mathjax"
+# Sphinx's default (MathJax 4 from jsDelivr) shows raw LaTeX when jsDelivr serves browsers a bot
+# check instead of the script. Stay on v3 here: v4 fetches its fonts from jsDelivr even when the
+# script itself is hosted elsewhere.
+mathjax_path = "https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.min.js"
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
