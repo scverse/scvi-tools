@@ -12,15 +12,15 @@ repos:
       - id: biome-format
         exclude: ^\.cruft\.json$ # inconsistent indentation with cruft - file never to be modified manually.
   - repo: https://github.com/jolars/panache-pre-commit
-    rev: v3.20.1
+    rev: v3.21.1
     hooks:
       - id: panache-format
   - repo: https://github.com/tox-dev/pyproject-fmt
-    rev: v2.31.4
+    rev: v2.31.6
     hooks:
       - id: pyproject-fmt
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         types_or: [python, pyi, jupyter]
