@@ -511,7 +511,8 @@ class PosteriorPredictiveCheck:
         # Initialize storage for metrics
         self.metrics[METRIC_DIFF_EXP] = {"lfc_per_model_per_group": {}}
 
-        for i, group in enumerate(groups):
+        row_idx = 0
+        for group in groups:
             raw_group_data = sc.get.rank_genes_groups_df(
                 adata_de, group=group, key=UNS_NAME_RGG_RAW
             )
@@ -564,15 +565,16 @@ class PosteriorPredictiveCheck:
                     pr_aucs.append(average_precision_score(true, pred))
 
                 # Compute means over samples
-                df.loc[i, "model"] = model
-                df.loc[i, "group"] = group
-                df.loc[i, "gene_f1"] = np.mean(gene_overlap_f1s)
-                df.loc[i, "lfc_mae"] = np.mean(lfc_maes)
-                df.loc[i, "lfc_pearson"] = np.mean(lfc_pearsons)
-                df.loc[i, "lfc_spearman"] = np.mean(lfc_spearmans)
-                df.loc[i, "roc_auc"] = np.mean(roc_aucs)
-                df.loc[i, "pr_auc"] = np.mean(pr_aucs)
-                df.loc[i, "n_cells"] = cell_counts[group]
+                df.loc[row_idx, "model"] = model
+                df.loc[row_idx, "group"] = group
+                df.loc[row_idx, "gene_f1"] = np.mean(gene_overlap_f1s)
+                df.loc[row_idx, "lfc_mae"] = np.mean(lfc_maes)
+                df.loc[row_idx, "lfc_pearson"] = np.mean(lfc_pearsons)
+                df.loc[row_idx, "lfc_spearman"] = np.mean(lfc_spearmans)
+                df.loc[row_idx, "roc_auc"] = np.mean(roc_aucs)
+                df.loc[row_idx, "pr_auc"] = np.mean(pr_aucs)
+                df.loc[row_idx, "n_cells"] = cell_counts[group]
+                row_idx += 1
 
                 # Store LFCs for raw vs approx
                 rgd_avg, sgd_avg = pd.DataFrame(rgds).mean(axis=0), pd.DataFrame(sgds).mean(axis=0)
