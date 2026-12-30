@@ -425,7 +425,7 @@ class CytoVAE(BaseModuleClass):
 
         for i in range(n_mc_samples):
             # Distribution parameters and sampled variables
-            inference_outputs, _, losses = self.forward(tensors)
+            inference_outputs, generative_outputs, losses = self.forward(tensors)
             qz = inference_outputs["qz"]
             z = inference_outputs["z"]
 
@@ -433,9 +433,10 @@ class CytoVAE(BaseModuleClass):
             reconst_loss = losses.dict_sum(losses.reconstruction_loss)
 
             # Log-probabilities
-            p_z = (
-                Normal(torch.zeros_like(qz.loc), torch.ones_like(qz.scale)).log_prob(z).sum(dim=-1)
-            )
+            p_z = generative_outputs["pz"].log_prob(z)
+            if self.prior_mixture is not True:
+                # the mixture prior already sums over the latent dimensions
+                p_z = p_z.sum(dim=-1)
             p_x_zl = -reconst_loss
             q_z_x = qz.log_prob(z).sum(dim=-1)
             log_prob_sum = p_z + p_x_zl - q_z_x
