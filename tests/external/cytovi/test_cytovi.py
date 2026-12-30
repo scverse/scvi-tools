@@ -4,6 +4,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
 from scvi.criticism import PosteriorPredictiveCheck
 from scvi.criticism._constants import METRIC_CV_GENE
@@ -394,3 +395,44 @@ def test_clip_lfc_factory_pseudocount_warns():
     with pytest.warns(FutureWarning, match="`pseudocount` has no effect"):
         fn = clip_lfc_factory(0.1, 5.0, pseudocount=1)
     np.testing.assert_allclose(fn(x, y), expected)
+
+
+def test_cytovi_marginal_ll(adata):
+    cytovi.CYTOVI.setup_anndata(adata, layer=RAW_LAYER_KEY, batch_key=BATCH_KEY)
+    model = cytovi.CYTOVI(adata)
+    model.train(max_epochs=1)
+    idx = np.arange(10)
+    per_cell = model.get_marginal_ll(indices=idx, n_mc_samples=3, return_mean=False)
+    assert per_cell.shape == (10,)
+    mean = model.get_marginal_ll(indices=idx, n_mc_samples=3, return_mean=True)
+    assert np.isfinite(mean)
+
+
+@pytest.mark.parametrize("prior_mixture", [True, False])
+@pytest.mark.parametrize("labels_key", [None, "labels"])
+def test_cytovi_marginal_ll_uses_model_prior(adata, prior_mixture, labels_key):
+    """The marginal log-likelihood is computed under the prior the model is trained with."""
+    cytovi.CYTOVI.setup_anndata(
+        adata, layer=RAW_LAYER_KEY, batch_key=BATCH_KEY, labels_key=labels_key
+    )
+    model = cytovi.CYTOVI(adata, prior_mixture=prior_mixture)
+    model.train(max_epochs=1, accelerator="cpu")
+    idx = np.arange(10)
+    n_mc_samples = 5
+
+    tensors = next(iter(model._make_data_loader(model.adata, indices=idx, batch_size=10)))
+    torch.manual_seed(0)
+    per_cell = model.module.marginal_ll(tensors, n_mc_samples=n_mc_samples)
+
+    log_weights = []
+    torch.manual_seed(0)
+    with torch.inference_mode():
+        for _ in range(n_mc_samples):
+            inference_outputs, generative_outputs, losses = model.module(tensors)
+            z = inference_outputs["z"]
+            log_pz = generative_outputs["pz"].log_prob(z).reshape(len(idx), -1).sum(-1)
+            log_qz = inference_outputs["qz"].log_prob(z).sum(-1)
+            log_px = -losses.dict_sum(losses.reconstruction_loss)
+            log_weights.append(log_px + log_pz - log_qz)
+    expected = torch.logsumexp(torch.stack(log_weights), dim=0) - np.log(n_mc_samples)
+    torch.testing.assert_close(per_cell, expected)
