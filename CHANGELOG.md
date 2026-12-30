@@ -49,6 +49,29 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   abundance, outlier detection), {class}`scvi.external.VELOVI`, {class}`scvi.external.VIVS`,
   {class}`scvi.external.ContrastiveVI` and `scvi.external.cytovi.scale` {pr}`4138`.
 
+#### Fixed
+
+- Fix {class}`scvi.model.MULTIVI` silently training without the expression loss when
+  `gene_likelihood` is not supported. {class}`scvi.model.MULTIVI` and {class}`scvi.model.SCVI` now
+  accept `"negative_binomial"` as an alias for `"nb"` and raise a `ValueError` for unknown values,
+  {pr}`4171`.
+
+- Fix documented dispersion and zero-inflation options that crashed or were silently wrong:
+  {class}`scvi.model.MULTIVI` with `dispersion="gene-batch"`, `"gene-label"`, `"gene-cell"` or
+  `protein_dispersion="protein-label"`; {class}`scvi.model.TOTALVI` and
+  {class}`scvi.model.LinearSCVI` with `"gene-label"` / `"protein-label"` (`n_labels` was not passed
+  to the module); and {class}`scvi.model.AUTOZI` with `zero_inflation="gene-batch"` or
+  `"gene-label"` and learned priors. {class}`scvi.model.AUTOZI` also built the fixed `beta_prior`
+  from `alpha_prior`. `"gene-cell"` dispersion, which was never implemented for
+  {class}`scvi.model.TOTALVI`, {class}`scvi.external.TOTALANVI` and {class}`scvi.model.LinearSCVI`,
+  now raises a `ValueError` and is no longer listed in their signatures, {pr}`4173`.
+
+- {class}`scvi.model.TOTALVI` and {class}`scvi.external.TOTALANVI` silently trained a negative
+  binomial for any `gene_likelihood` other than `"zinb"` (including `"poisson"` and typos), and
+  {class}`scvi.external.SCAR` failed with an `UnboundLocalError` for an unknown value. They now
+  accept `"negative_binomial"` as an alias for `"nb"` and raise a `ValueError` for unsupported
+  values, {pr}`4173`.
+
 #### Removed
 
 - Remove the spatial models `scvi.model.DestVI`, `scvi.external.GIMVI`, `scvi.external.RESOLVI`,
@@ -86,6 +109,10 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   "Common Modelling Use Cases", and the single-tutorial "Quick start" section was removed {pr}`4139`.
 
 #### Fixed
+
+- Fix {meth}`scvi.external.SCBASSET.get_tf_activity` raising an `AttributeError` with pandas 3,
+  and trimming motif sequences to the wrong length when they exceed the model input size by an odd
+  number of nucleotides {pr}`4172`.
 
 - Fix float32 loss of precision in the gradient of the negative binomial log-likelihood with respect
   to `mu` in `log_nb_positive`, `log_zinb_positive` and `log_mixture_nb` (and hence

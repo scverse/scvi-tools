@@ -105,20 +105,20 @@ class AutoZIVAE(VAE):
                 self.beta_prior_logit = torch.nn.Parameter(torch.randn(1))
             else:
                 self.register_buffer(
-                    "beta_prior_logit", torch.tensor([logit(alpha_prior)], dtype=torch.float32)
+                    "beta_prior_logit", torch.tensor([logit(beta_prior)], dtype=torch.float32)
                 )
 
         elif self.zero_inflation == "gene-batch":
             self.alpha_posterior_logit = torch.nn.Parameter(torch.randn(n_input, self.n_batch))
             self.beta_posterior_logit = torch.nn.Parameter(torch.randn(n_input, self.n_batch))
             if alpha_prior is None:
-                self.alpha_prior_logit = torch.nn.parameter(torch.randn(1, self.n_batch))
+                self.alpha_prior_logit = torch.nn.Parameter(torch.randn(1, self.n_batch))
             else:
                 self.register_buffer(
                     "alpha_prior_logit", torch.tensor([logit(alpha_prior)], dtype=torch.float32)
                 )
             if beta_prior is None:
-                self.beta_prior_logit = torch.nn.parameter(torch.randn(1, self.n_batch))
+                self.beta_prior_logit = torch.nn.Parameter(torch.randn(1, self.n_batch))
             else:
                 self.register_buffer(
                     "beta_prior_logit", torch.tensor([logit(beta_prior)], dtype=torch.float32)
@@ -128,13 +128,13 @@ class AutoZIVAE(VAE):
             self.alpha_posterior_logit = torch.nn.Parameter(torch.randn(n_input, self.n_labels))
             self.beta_posterior_logit = torch.nn.Parameter(torch.randn(n_input, self.n_labels))
             if alpha_prior is None:
-                self.alpha_prior_logit = torch.nn.parameter(torch.randn(1, self.n_labels))
+                self.alpha_prior_logit = torch.nn.Parameter(torch.randn(1, self.n_labels))
             else:
                 self.register_buffer(
                     "alpha_prior_logit", torch.tensor([logit(alpha_prior)], dtype=torch.float32)
                 )
             if beta_prior is None:
-                self.beta_prior_logit = torch.nn.parameter(torch.randn(1, self.n_labels))
+                self.beta_prior_logit = torch.nn.Parameter(torch.randn(1, self.n_labels))
             else:
                 self.register_buffer(
                     "beta_prior_logit", torch.tensor([logit(beta_prior)], dtype=torch.float32)

@@ -97,16 +97,19 @@ class MULTIVI(
         Model sequencing depth / library size.
     region_factors
         Include region-specific factors in the model.
-    gene_dispersion
+    dispersion
         One of the following
-        * ``'gene'`` - genes_dispersion parameter of NB is constant per gene across cells
-        * ``'gene-batch'`` - genes_dispersion can differ between different batches
-        * ``'gene-label'`` - genes_dispersion can differ between different labels
+
+        * ``'gene'`` - dispersion parameter of NB is constant per gene across cells
+        * ``'gene-batch'`` - dispersion can differ between different batches
+        * ``'gene-label'`` - dispersion can differ between different labels
+        * ``'gene-cell'`` - dispersion can differ for every gene in every cell
     protein_dispersion
         One of the following
+
         * ``'protein'`` - protein_dispersion parameter is constant per protein across cells
-        * ``'protein-batch'`` - protein_dispersion can differ between different batches NOT TESTED
-        * ``'protein-label'`` - protein_dispersion can differ between different labels NOT TESTED
+        * ``'protein-batch'`` - protein_dispersion can differ between different batches
+        * ``'protein-label'`` - protein_dispersion can differ between different labels
     latent_distribution
         One of
         * ``'normal'`` - Normal distribution
@@ -200,6 +203,7 @@ class MULTIVI(
             modality_weights=modality_weights,
             modality_penalty=modality_penalty,
             n_batch=self.summary_stats.n_batch,
+            n_labels=self.summary_stats.n_labels,
             n_obs=adata.n_obs,
             n_hidden=n_hidden,
             n_latent=n_latent,

@@ -1,3 +1,4 @@
+import pytest
 import scipy
 
 from scvi.data import synthetic_iid
@@ -25,3 +26,29 @@ def test_scar():
 
     # tests __repr__
     print(model)
+
+
+@pytest.mark.parametrize(
+    ("gene_likelihood", "expected"),
+    [
+        ("b", "b"),
+        ("nb", "nb"),
+        ("zinb", "zinb"),
+        ("poisson", "poisson"),
+        ("negative_binomial", "nb"),
+    ],
+)
+def test_scar_gene_likelihood(gene_likelihood: str, expected: str):
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    SCAR.setup_anndata(adata)
+    model = SCAR(adata, gene_likelihood=gene_likelihood)
+    assert model.module.gene_likelihood == expected
+    model.train(1, train_size=0.5)
+
+
+def test_scar_unknown_gene_likelihood_raises():
+    adata = synthetic_iid(batch_size=50, n_genes=20)
+    SCAR.setup_anndata(adata)
+    model = SCAR(adata, gene_likelihood="unknown")
+    with pytest.raises(ValueError, match="`gene_likelihood` must be one of"):
+        model.train(1, train_size=0.5)

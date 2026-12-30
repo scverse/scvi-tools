@@ -152,6 +152,12 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
         self.gene_dispersion = gene_dispersion
         self.n_latent = n_latent
         self.log_variational = log_variational
+        if gene_likelihood == "negative_binomial":
+            gene_likelihood = "nb"
+        if gene_likelihood not in ("zinb", "nb"):
+            raise ValueError(
+                f"`gene_likelihood` must be one of 'zinb', 'nb', but got {gene_likelihood!r}."
+            )
         self.gene_likelihood = gene_likelihood
         self.n_batch = n_batch
         self.n_labels = n_labels
@@ -218,8 +224,11 @@ class TOTALVAE(BaseMinifiedModeModuleClass):
             self.px_r = torch.nn.Parameter(torch.randn(n_input_genes, n_batch))
         elif self.gene_dispersion == "gene-label":
             self.px_r = torch.nn.Parameter(torch.randn(n_input_genes, n_labels))
-        else:  # gene-cell
-            pass
+        else:
+            raise ValueError(
+                "`gene_dispersion` must be one of 'gene', 'gene-batch', 'gene-label', "
+                f"but got {self.gene_dispersion!r}."
+            )
 
         if self.protein_dispersion == "protein":
             self.py_r = torch.nn.Parameter(2 * torch.rand(self.n_input_proteins))
