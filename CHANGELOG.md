@@ -72,6 +72,10 @@ to [Semantic Versioning]. The full commit history is available in the [commit lo
   accept `"negative_binomial"` as an alias for `"nb"` and raise a `ValueError` for unsupported
   values, {pr}`4173`.
 
+- Fix {meth}`scvi.criticism.PosteriorPredictiveCheck.differential_expression` keeping only the last
+  model in the `summary` metrics, with the remaining rows filled with `NaN`, when comparing several
+  models {pr}`4181`.
+
 #### Removed
 
 - Remove the spatial models `scvi.model.DestVI`, `scvi.external.GIMVI`, `scvi.external.RESOLVI`,
