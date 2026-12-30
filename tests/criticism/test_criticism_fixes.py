@@ -45,3 +45,22 @@ def test_ppc_cv_does_not_modify_samples(scvi_model):
         assert v.data.dtype == dtype, k
         np.testing.assert_array_equal(np.asarray(v.data.todense()), dense)
     assert DATA_VAR_RAW in before
+
+
+def test_ppc_de_summary_multiple_models():
+    """``differential_expression`` summary must record every (group, model) pair without overwriting."""
+    adata = synthetic_iid(n_genes=50)
+    SCVI.setup_anndata(adata, batch_key="batch", labels_key="labels")
+    model = SCVI(adata, n_latent=5)
+    model.train(1)
+
+    ppc = PPC(adata, {"model_a": model, "model_b": model}, n_samples=2)
+    ppc.differential_expression(de_groupby="labels", p_val_thresh=0.7)
+
+    summary = ppc.metrics["diff_exp"]["summary"]
+    expected_groups = list(adata.obs["labels"].astype("category").cat.categories)
+    assert len(summary) == len(expected_groups) * 2
+    assert not summary[["group", "model", "n_cells", "gene_f1", "lfc_mae"]].isna().any().any()
+    assert set(zip(summary["group"], summary["model"], strict=True)) == {
+        (g, m) for g in expected_groups for m in ("model_a", "model_b")
+    }
